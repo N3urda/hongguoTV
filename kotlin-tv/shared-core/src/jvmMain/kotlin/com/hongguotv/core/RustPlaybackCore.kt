@@ -36,10 +36,14 @@ object RustPlaybackCore {
     fun catalog(arguments: String, response: String): String? =
         if (available) checkNotNull(nativeCatalog(arguments, response)) { "目录核心调用失败" } else null
 
+    fun videoDecoderOrder(flags: IntArray): IntArray? =
+        if (available) nativeVideoDecoderOrder(flags) else null
+
     private external fun nativeResume(count: Int, matched: Int, position: Long, completed: Boolean): LongArray?
     private external fun nativeSelect(packed: IntArray, maximum: Int): Int
     private external fun nativeRangeTotal(header: String, start: Long, end: Long, expected: Long): Long
     private external fun nativeCatalog(arguments: String, response: String): String?
+    private external fun nativeVideoDecoderOrder(flags: IntArray): IntArray?
 }
 
 internal actual fun nativeResumeTarget(count: Int, matched: Int, position: Long, completed: Boolean) =

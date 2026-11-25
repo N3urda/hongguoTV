@@ -65,6 +65,7 @@ pub(crate) enum ClockMode {
 #[serde(default)]
 pub(crate) struct Preferences {
     pub(crate) theme: Theme,
+    pub(crate) update_route: hongguo_playback::update_routes::UpdateRoute,
     pub(crate) quality: u16,
     pub(crate) speed: u16,
     pub(crate) frame: FrameMode,
@@ -87,6 +88,7 @@ impl Default for Preferences {
     fn default() -> Self {
         Self {
             theme: Theme::Dark,
+            update_route: Default::default(),
             quality: 1080,
             speed: 100,
             frame: FrameMode::Fit,

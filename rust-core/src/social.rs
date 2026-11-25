@@ -185,6 +185,18 @@ impl Social {
         Ok(seasons::following(current, &related).cloned())
     }
 
+    pub async fn related_in_season_order(
+        &self,
+        series: &str,
+        title: &str,
+    ) -> Result<Vec<RelatedWork>> {
+        let mut works = self.related(series).await?;
+        if !title.trim().is_empty() {
+            seasons::order(title, &mut works);
+        }
+        Ok(works)
+    }
+
     pub async fn reservations(
         &self,
         cookie: &HeaderValue,

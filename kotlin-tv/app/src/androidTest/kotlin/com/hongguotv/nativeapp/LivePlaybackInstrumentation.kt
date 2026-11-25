@@ -30,11 +30,13 @@ import org.json.JSONObject
 
 /** Check the packaged core and, in the live suite, the production player on real episodes. */
 class LivePlaybackInstrumentation : Instrumentation() {
+    private var issue102Samples = false
     private var suite = "live"
     private var catalogSample: Triple<String, String, Long>? = null
 
     override fun onCreate(arguments: Bundle?) {
         super.onCreate(arguments)
+        issue102Samples = arguments?.getString("issue102Samples") == "true"
         suite = arguments?.getString("suite") ?: "live"
         val series = arguments?.getString("series")
         val episode = arguments?.getString("episode")
@@ -58,6 +60,14 @@ class LivePlaybackInstrumentation : Instrumentation() {
         check(RustPlaybackCore.rangeTotal("bytes 16-63/64", 16, 128, 64) == 64L)
         check(RustPlaybackCore.rangeTotal("bytes 17-63/64", 16, 128, 64) == -2L)
         check(RustPlaybackCore.rangeTotal("bytes 16-63/64", 16, 128, 65) == -3L)
+        check(RustPlaybackCore.videoDecoderOrder(intArrayOf(0, 1, 2))?.contentEquals(intArrayOf(2, 1)) == true)
+        val updateRoute = RustPlaybackCore.catalog(
+            """{"operation":"update_urls","route":"GHFAST",
+                "origin":"https://github.com/N3urda/hongguoTV/releases/latest/download/update.json"}""",
+            "",
+        )
+        check(JSONObject(checkNotNull(updateRoute)).getJSONObject("value").getJSONArray("urls")
+            .getString(0).startsWith("https://ghfast.top/https://github.com/"))
         val http = OkHttpClient.Builder().addInterceptor { chain ->
             val request = chain.request()
             val body = okio.Buffer().also { request.body!!.writeTo(it) }.readUtf8()
@@ -78,6 +88,7 @@ class LivePlaybackInstrumentation : Instrumentation() {
     }
 
     override fun onStart() {
+        if (issue102Samples) { Issue102PlaybackAcceptance.run(this); return }
         val result = Bundle()
         var activity: MainActivity? = null
         try {

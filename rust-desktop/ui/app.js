@@ -727,7 +727,8 @@ async function renderRelated(section, detail, signal) {
   fallback();
   let works;
   try {
-    works = await request(`api/detail/${seriesId}/related`, { signal });
+    const query = new URLSearchParams({ title: [...detail.series.title].slice(0, 300).join("") });
+    works = await request(`api/detail/${seriesId}/related?${query}`, { signal });
   } catch {
     if (!signal.aborted) section.append(button("重新加载相关作品", () => renderRelated(section, detail, signal), "quiet"));
     return;
@@ -1802,7 +1803,10 @@ async function recoverVideo(session, episode, position = Math.round(session.vide
     let playback;
     let candidate;
     try {
-      playback = await post(`api/play/${session.token}/recover`, {});
+      playback = await post(`api/play/${session.token}/recover`, {
+        decoder: video.error?.code === MediaError.MEDIA_ERR_DECODE
+          || video.error?.code === MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED,
+      });
       if (controller.signal.aborted || state.playing !== session) return;
       candidate = node("video");
       candidate.preload = "auto";
@@ -1991,7 +1995,8 @@ async function openPlayer(episode, position = 0, prepared, feed) {
       const source = playback.qualities.length === 1 ? "仅提供 " : "";
       const mode = playback.scope === "full" ? "正片" : "公开试看";
       const quality = playback.quality > 0 ? `${playback.quality}P` : "自动";
-      view.episodeLabel.textContent = `${label}${mode} · ${source}${quality}${prepared?.recovered ? " · 备用源" : ""}`;
+      const recovery = playback.compatible ? " · 兼容源" : prepared?.recovered ? " · 备用源" : "";
+      view.episodeLabel.textContent = `${label}${mode} · ${source}${quality}${recovery}`;
     }
     qualityOptions(view, playback);
     if (!prepared?.candidate) video.src = `media/${playback.token}`;

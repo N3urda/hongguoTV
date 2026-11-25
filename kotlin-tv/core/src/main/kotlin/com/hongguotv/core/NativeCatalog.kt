@@ -4,6 +4,13 @@ package com.hongguotv.core
 import org.json.JSONObject
 
 internal object NativeCatalog {
+    fun updateUrls(origin: String, route: AppUpdateRoute): List<String>? {
+        val result = call(JSONObject().put("operation", "update_urls").put("route", route.name).put("origin", origin))
+            ?: return null
+        val urls = result.getJSONArray("urls")
+        return (0 until urls.length()).map(urls::getString)
+    }
+
     fun discoveryRequest(filters: Map<String, String>, cursor: DiscoveryCursor?): JSONObject? =
         call(JSONObject().put("operation", "discovery_request").put("filters", JSONObject(filters))
             .put("cursor", cursorValue(cursor)))

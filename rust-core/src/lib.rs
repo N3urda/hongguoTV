@@ -8,6 +8,9 @@ pub mod range;
 mod catalog_rules;
 
 #[cfg(feature = "catalog-rules")]
+pub mod update_routes;
+
+#[cfg(feature = "catalog-rules")]
 pub fn valid_id(value: &str) -> bool {
     !value.is_empty() && value.len() <= 30 && value.bytes().all(|b| b.is_ascii_digit())
 }
@@ -61,6 +64,28 @@ pub struct Rendition {
     pub quality: i32,
     pub avc: bool,
     pub supported: bool,
+}
+
+/// Media3 supplies platform decoder capabilities. Keep stable order within each class.
+pub fn video_decoder_order(decoders: &[(bool, bool)]) -> Vec<usize> {
+    let mut supported = Vec::new();
+    let mut software = Vec::new();
+    let mut unsupported = Vec::new();
+    for (index, &(software_only, supports_format)) in decoders.iter().enumerate() {
+        if software_only {
+            software.push(index);
+        } else if supports_format {
+            supported.push(index);
+        } else {
+            unsupported.push(index);
+        }
+    }
+    supported.extend(if software.is_empty() {
+        unsupported
+    } else {
+        software
+    });
+    supported
 }
 
 /// Use compatible tiers when possible, keep the first input on ties, and use the lowest
@@ -147,6 +172,16 @@ mod tests {
             supported: true,
         };
         assert_eq!(select_rendition(&[rows[0], automatic], 1080), Some(1));
+    }
+
+    #[test]
+    fn prefers_supported_hardware_then_system_software() {
+        let rows = [(false, false), (true, false), (false, true), (true, true)];
+        assert_eq!(video_decoder_order(&rows), [2, 1, 3]);
+        assert_eq!(
+            video_decoder_order(&[(false, false), (false, true)]),
+            [1, 0]
+        );
     }
 }
 

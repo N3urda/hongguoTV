@@ -135,6 +135,13 @@ impl Proto {
         varint(&mut self.0, b.len() as u64);
         self.0.extend(b);
     }
+    pub(crate) fn sint(&mut self, tag: u64, value: i64) {
+        self.n(tag, ((value << 1) ^ (value >> 63)) as u64);
+    }
+    pub(crate) fn float(&mut self, tag: u64, value: f32) {
+        varint(&mut self.0, (tag << 3) | 5);
+        self.0.extend(value.to_le_bytes());
+    }
     pub(crate) fn s(&mut self, tag: u64, s: &str) {
         self.b(tag, s.as_bytes());
     }

@@ -36,6 +36,8 @@ python rust-desktop/package.py --target x86_64-pc-windows-msvc --webview2-bootst
 
 本机收藏和试看进度保存在 macOS 的 `~/Library/Application Support/HongguoRust/` 或 Windows 的 `%LOCALAPPDATA%\HongguoRust\`，测试可用 `HONGGUO_RUST_DATA_DIR` 指向独立目录。关闭播放器和打开下一集会保存已读进度。
 
+「设置 → 检查更新」可以选自动、GitHub 直连或镜像线路。GitHub 官方发布信息提供平台安装包的大小与 SHA-256，客户端校验后交给系统浏览器下载。旧发布若缺少摘要，可以从官方发布页获取。
+
 `rust-core` 负责目录和分集查询、匿名设备注册、签名取流、播放模型解析、选档、主备地址、远端 MP4 分段解密、相关作品、账户预约与时间轴弹幕。`models` feature 可独立解析播放模型，不依赖 HTTP 客户端。桌面负责窗口、会话、账号凭据和本机资料。Android 手机及 Android TV 通过 JNI 共用续播、选档和视频分段规则，继续使用 Android 播放适配；新模型解析器尚未接入 Android JNI。Android 安装包使用 [Android 构建入口](../kotlin-tv/README.md#构建)。
 
 ## 授权正片源

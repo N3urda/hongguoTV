@@ -16,13 +16,14 @@ let decoded = media.decode_chunk(absolute_offset, &chunk)?;
 ```
 
 - 首次使用注册源时校验并复用匿名设备档案，缺少档案时才通过 `ttEncrypt(gzip(JSON))` 注册。并发请求共享身份。`RegisteredSource::new` 默认保留内存档案，应用可通过 `with_profile_store` 提供独立的凭据存储。macOS 桌面端使用钥匙串，Windows 桌面端使用 DPAPI。档案仅含设备标识和允许的匿名 Cookie。读取失败时本次使用内存身份，并保留已有档案。
-- 优先请求移动端 v5 模型，签名绑定最终查询、gzip 后正文与当前身份；`device_level=1` 请求可兼容档位。主接口返回空正文时使用同一身份请求 v5 签名的 `video_tab` GET，签名输入为空字节。主接口返回模型但没有可播档位时，使用单集 Gorgon/Argus/Ladon 模型，必要时读取该模型提供的 `fallback_api`。
+- 优先请求 7.4.5.32 的 v5 预加载模型，签名绑定最终查询、gzip 后正文和当前匿名身份。空正文时用同一身份请求 `video_tab`；若 tab 模型只有不兼容的档位，再查备用主机的预加载模型。模型内置的 VOD 兼容地址可以协商 AVC/HEVC 档位，旧版单集模型也保留在现有回退路径中。
 - HTTP 拒绝、业务拒绝、Retry-After、错集、格式错误不会触发跨接口重试。连续空响应可在后续前台请求更换身份；注册有 30 秒冷却，失败不覆盖旧身份。整个取流过程有 12 秒上限，取消会终止正在等待的请求。
 - `RegisteredSource::ladder` 返回结构化的 `PlaybackError`。调用方可以用它区分网络中断、超时、HTTP 状态、空响应和设备注册失败，也可以通过 `PlaybackError::Model` 区分上游业务拒绝、格式异常、错集和无可播资源。
 - 预约、账户收藏和云端进度的 `submit` 返回 `ProviderError`。可以用 `is_explicit_rejection` 识别明确的业务拒绝；连接中断、限流和异常响应的写入结果需要通过读取上游状态确认。
 - 模型支持对象、JSON/Base64 字符串，按请求分集匹配，保留清晰度、编码、主备地址与内存密钥；跳过 bytevc2 和损坏的单个档位。地址密钥和媒体 URL 不发送到桌面界面。
 - CENC 使用 MP4 样本/子样本索引和 AES-CTR；支持非对齐 Range、拖动进度和原编码标记恢复。准备源时验证并限制索引大小，开始播放后固定同一文件。
 - `models` feature 可独立解析明文模型。`web` 提供网站目录、清单源及分段读取，`registered` 增加完整注册取流。找剧请求、列表与游标解析、弹幕请求与时间段解析由公共 Rust 规则实现。桌面直接调用，Android 手机和 TV 通过 JNI 调用，并由 Kotlin 负责各自的原生界面、账号与网络会话。无原生库的普通 JVM 使用同样响应约定的 Kotlin 实现。
+- Android 手机和 TV 通过 JNI 使用 Rust 的更新线路构建和解码器排序。Media3 负责打开系统硬件或软件解码器；桌面播放器可在解码报错后尝试同一分集的 AVC 档位。循环续播只选择唯一的、已上线的相邻季，支持「第三季完结篇」这样的标题。
 
 来源是本仓库 `main` / `origin/main` 的 `DeviceRegister.kt`、`PlaybackDeviceSession.kt`、`MobilePlayback.kt`、`Signer.kt`、`AesV3.kt`、`V5Constants.kt`、`PlayerSignature.kt`、`PlaybackModels.kt`、`MediaCrypto.kt`。上游来源及许可证保留于 [NOTICE](../kotlin-tv/NOTICE.md)。
 

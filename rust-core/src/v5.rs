@@ -297,6 +297,29 @@ pub(crate) struct Signer {
     nonce: String,
     started: u64,
 }
+
+struct MedusaEntropy {
+    launch: i64,
+    pid: i64,
+    message: u32,
+    nonce: u32,
+    carrier: u32,
+}
+
+impl MedusaEntropy {
+    fn generate() -> Self {
+        use rand::Rng;
+        let mut random = rand::rngs::OsRng;
+        Self {
+            launch: random.gen_range(100..121),
+            pid: random.gen_range(10001..12001),
+            message: random.next_u32(),
+            nonce: random.next_u32(),
+            carrier: random.next_u32(),
+        }
+    }
+}
+
 impl Signer {
     pub(crate) fn new(now: u64) -> Self {
         let mut random = [0u8; 18];
@@ -333,41 +356,91 @@ impl Signer {
                 BTreeMap::from([
                     ("x-khronos".into(), ts.to_string()),
                     ("x-helios".into(), ladon_for(ts as u64, &salt, "646637794")),
-                    ("x-medusa".into(), self.medusa(&query, body, ts, &who)),
+                    (
+                        "x-medusa".into(),
+                        self.medusa(&query, body, ts, &who, now, MedusaEntropy::generate()),
+                    ),
                     ("x-ss-stub".into(), hex_string(&md5(body)).to_uppercase()),
                 ]),
             ));
         }
         bail!("无法生成播放签名")
     }
-    fn medusa(&self, query: &str, body: &[u8], ts: u32, who: &BTreeMap<String, String>) -> String {
+    fn medusa(
+        &self,
+        query: &str,
+        body: &[u8],
+        ts: u32,
+        who: &BTreeMap<String, String>,
+        now: u64,
+        entropy: MedusaEntropy,
+    ) -> String {
         let query = sm3(query.as_bytes());
         let digest = f13(&query, &md5(body), ts, true);
-        let flags = [0u8; 8];
+        let flags = [0x44, 0x80, 0, 0, 0, 0, 0, 0];
+        let token = format!("A{}", self.nonce);
+        let brand = who
+            .get("device_brand")
+            .filter(|s| !s.is_empty())
+            .map_or("HONOR", String::as_str);
+        let model = &who["device_type"];
         let mut device = Proto::default();
         device.n(1, 2);
         device.n(2, 4);
         device.s(3, "8662");
         device.s(4, &who["device_id"]);
-        device.s(5, &self.nonce);
+        device.s(5, &token);
         device.s(6, "!noperm!");
+        device.sint(7, -888888);
+        device.sint(8, -888888);
+        device.sint(9, 3);
+        device.sint(10, -888888);
+        device.s(11, "!notset!");
         device.s(12, "Asia/Shanghai,8");
         device.s(13, "zh_CN");
+        device.sint(14, 4);
+        for tag in 16..=21 {
+            device.float(tag, 0.0);
+        }
         device.s(22, &who["os_version"]);
-        device.n(25, self.started * 2);
-        device.s(30, &who["device_type"]);
-        device.s(31, "HONOR");
-        device.s(32, &who["device_type"]);
-        device.s(34, "HONOR");
+        device.sint(23, 41);
+        device.sint(24, 36);
+        for tag in 25..=27 {
+            device.sint(tag, self.started as i64);
+        }
+        device.sint(28, now as i64);
+        device.sint(29, -1);
+        for (tag, value) in [
+            (30, model.as_str()),
+            (31, brand),
+            (32, model),
+            (33, model),
+            (34, brand),
+            (35, brand),
+            (36, brand),
+        ] {
+            device.s(tag, value);
+        }
+        device.sint(38, 31);
+        let mut timing = Proto::default();
+        timing.sint(1, i64::from(ts));
+        timing.sint(2, -2);
+        timing.sint(4, 200);
         let mut env = Proto::default();
+        env.sint(1, entropy.launch);
+        env.sint(2, 247235599);
+        env.sint(3, 247235596);
+        env.sint(5, 7);
         env.s(6, "v04.10.03.04-bugfix");
+        env.sint(7, entropy.pid);
         env.s(8, &who["channel"]);
         env.b(12, &device.0);
+        env.b(13, &timing.0);
         env.s(14, &who["version_name"]);
         let mut p = Proto::default();
         p.b(1, &hex(MAGIC));
         p.n(2, 10);
-        p.n(3, rand::rngs::OsRng.next_u32() as u64 * 2);
+        p.sint(3, i64::from(entropy.message));
         p.s(4, "8662");
         p.s(5, &who["device_id"]);
         p.s(6, "646637794");
@@ -379,16 +452,17 @@ impl Signer {
         p.b(13, &digest);
         p.b(14, &query[..6]);
         let mut nested = Proto::default();
-        for tag in [1, 2, 3, 5] {
-            nested.n(tag, 2);
+        for (tag, value) in [(1, 305), (2, 4), (3, 694367), (5, 1621072674)] {
+            nested.sint(tag, value);
         }
         p.b(15, &nested.0);
+        p.s(16, &token);
         p.n(17, ts as u64 * 2);
         p.s(20, "none");
-        p.n(21, 754);
+        p.sint(21, 312);
         p.b(23, &env.0);
         p.s(24,r#"{"cmr":16777216,"cmr2":16777216,"un_h":11,"vpn":0,"kd":0,"dyn":"","do":1,"tk":true}"#);
-        let nonce = rand::rngs::OsRng.next_u32();
+        let nonce = entropy.nonce;
         let key = hex(KEY);
         let hash = sm3(&[key.as_slice(), &nonce.to_le_bytes(), key.as_slice()].concat());
         let high = (nonce >> 16) & 255;
@@ -402,7 +476,7 @@ impl Signer {
             0x18000001u32 | (((query[0] & 63) as u32) << 14) | (((digest[0] & 63) as u32) << 8);
         let packed = [
             vec![0xca],
-            rand::rngs::OsRng.next_u32().to_le_bytes().to_vec(),
+            entropy.carrier.to_le_bytes().to_vec(),
             check.to_le_bytes().to_vec(),
             transformed,
             vec![(nonce >> 16) as u8, (nonce >> 24) as u8],
@@ -426,6 +500,36 @@ impl Signer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn matches_main_full_v5_envelope() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../kotlin-tv/core/src/test/resources/signing-v5-playback-envelope.json"
+        ))
+        .unwrap();
+        let body = STANDARD.decode(fixture["body"].as_str().unwrap()).unwrap();
+        let who = serde_json::from_value(fixture["identity"].clone()).unwrap();
+        let query = fixture["url"].as_str().unwrap().split_once('?').unwrap().1;
+        let now = 1_800_000_000_000;
+        let signer = Signer {
+            nonce: format!("{:A<24}", "synthetic"),
+            started: now,
+        };
+        let medusa = signer.medusa(
+            query,
+            &body,
+            (now / 1000) as u32,
+            &who,
+            now,
+            MedusaEntropy {
+                launch: 110,
+                pid: 11001,
+                message: 0x80000000,
+                nonce: 0x80000000,
+                carrier: 0x80000000,
+            },
+        );
+        assert_eq!(medusa, fixture["headers"]["x-medusa"].as_str().unwrap());
+    }
     #[test]
     fn matches_main_sdk_digest_and_carrier_vectors() {
         let rows: serde_json::Value =

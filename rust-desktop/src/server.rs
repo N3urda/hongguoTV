@@ -25,6 +25,7 @@ use hongguo_playback::source::{
     AuthorizedSources, PlaybackScope, RemoteMp4, SelectedSource, authorized_media_client,
 };
 use serde::{Deserialize, Serialize};
+use tokio::io::AsyncReadExt;
 use tokio::net::TcpListener;
 use tokio::sync::{Mutex, Semaphore};
 use tokio::task::JoinHandle;
@@ -90,6 +91,7 @@ struct Session {
     danmaku_cursors: VecDeque<(Uuid, DanmakuCursor)>,
     media: Arc<RemoteMp4>,
     source: SelectedSource,
+    compatible_source: Option<SelectedSource>,
     scope: PlaybackScope,
     cancel: CancellationToken,
     last_sequence: u64,
@@ -117,6 +119,7 @@ struct App {
     sessions: Arc<Mutex<VecDeque<Session>>>,
     readers: Arc<Semaphore>,
     prepares: Arc<Semaphore>,
+    update_download: Arc<Semaphore>,
 }
 
 impl App {
@@ -178,6 +181,7 @@ pub async fn start(data_dir: &Path) -> Result<RunningServer> {
         sessions: Arc::new(Mutex::new(VecDeque::new())),
         readers: Arc::new(Semaphore::new(6)),
         prepares: Arc::new(Semaphore::new(4)),
+        update_download: Arc::new(Semaphore::new(1)),
     };
     let account = app.account.clone();
     tokio::spawn(async move { account.restore().await });
@@ -272,6 +276,10 @@ pub async fn start(data_dir: &Path) -> Result<RunningServer> {
             }),
         )
         .route("/api/update", get(check_update))
+        .route(
+            "/api/update/download",
+            get(download_update).head(|| async { StatusCode::METHOD_NOT_ALLOWED }),
+        )
         .route("/api/account", get(account_status).delete(account_logout))
         .route(
             "/api/account/qr",
@@ -544,6 +552,55 @@ async fn check_update(State(app): State<App>) -> ApiResult<Json<Option<updates::
         .map_err(ApiError::upstream)
 }
 
+#[derive(Deserialize)]
+struct UpdateDownloadQuery {
+    version: String,
+}
+
+async fn download_update(
+    State(app): State<App>,
+    Query(query): Query<UpdateDownloadQuery>,
+) -> ApiResult<Response> {
+    if semver::Version::parse(&query.version).is_err() {
+        return Err(ApiError::bad_request("更新版本无效"));
+    }
+    let permit = app
+        .update_download
+        .try_acquire_owned()
+        .map_err(|_| ApiError(StatusCode::TOO_MANY_REQUESTS, "已有更新下载正在进行".into()))?;
+    let route = app
+        .store
+        .preferences()
+        .map_err(ApiError::storage)?
+        .update_route;
+    let (mut file, installer) = updates::download(&app.site.media_client, &query.version, route)
+        .await
+        .map_err(ApiError::upstream)?;
+    let stream = async_stream::stream! {
+        let _permit = permit;
+        let mut buffer = vec![0; 64 * 1024];
+        loop {
+            match file.read(&mut buffer).await {
+                Ok(0) => break,
+                Ok(size) => yield Ok::<_, std::io::Error>(Bytes::copy_from_slice(&buffer[..size])),
+                Err(error) => { yield Err(error); break; }
+            }
+        }
+    };
+    Ok((
+        [
+            (header::CONTENT_TYPE, "application/octet-stream".to_owned()),
+            (header::CONTENT_LENGTH, installer.size.to_string()),
+            (
+                header::CONTENT_DISPOSITION,
+                format!("attachment; filename=\"{}\"", installer.name),
+            ),
+        ],
+        Body::from_stream(stream),
+    )
+        .into_response())
+}
+
 async fn save_preferences(
     State(app): State<App>,
     Json(preferences): Json<Preferences>,
@@ -718,15 +775,25 @@ fn position_is_newer(local: &Option<crate::library::History>, updated_at: u64) -
         .is_none_or(|entry| !entry.full_source || updated_at > entry.updated_at)
 }
 
+#[derive(Deserialize)]
+struct RelatedQuery {
+    #[serde(default)]
+    title: String,
+}
+
 async fn related_works(
     State(app): State<App>,
     RoutePath(id): RoutePath<String>,
+    Query(query): Query<RelatedQuery>,
 ) -> ApiResult<impl IntoResponse> {
     if !valid_id(&id) {
         return Err(ApiError::bad_request("剧集编号无效"));
     }
+    if query.title.chars().count() > 300 {
+        return Err(ApiError::bad_request("剧集标题过长"));
+    }
     app.social
-        .related(&id)
+        .related_in_season_order(&id, &query.title)
         .await
         .map(Json)
         .map_err(ApiError::upstream)
@@ -1051,6 +1118,7 @@ struct Selection {
 #[derive(Serialize)]
 struct Playback {
     recoverable: bool,
+    compatible: bool,
     token: Uuid,
     quality: u16,
     qualities: Vec<u16>,
@@ -1103,6 +1171,7 @@ async fn play(
     };
     let maximum = app.store.preferences().map_err(ApiError::storage)?.quality;
     let source = sources
+        .clone()
         .select(maximum, selection.quality)
         .ok_or_else(|| ApiError::bad_request("本集暂未提供所选清晰度"))?;
     let client = match source.scope {
@@ -1121,7 +1190,8 @@ async fn play(
     if sessions.len() == MAX_SESSIONS {
         sessions.pop_front();
     }
-    let recoverable = media.can_recover(&source);
+    let compatible_source = sources.avc_alternative(&source);
+    let recoverable = compatible_source.is_some() || media.can_recover(&source);
     sessions.push_back(Session {
         token,
         series: detail.series,
@@ -1133,6 +1203,7 @@ async fn play(
         danmaku_cursors: VecDeque::new(),
         media: Arc::new(media),
         source: source.clone(),
+        compatible_source,
         scope: source.scope,
         cancel: CancellationToken::new(),
         last_sequence: 0,
@@ -1140,6 +1211,7 @@ async fn play(
     });
     Ok(Json(Playback {
         recoverable,
+        compatible: false,
         token,
         quality: source.quality,
         qualities: source.qualities,
@@ -1147,9 +1219,16 @@ async fn play(
     }))
 }
 
+#[derive(Deserialize)]
+struct RecoveryRequest {
+    #[serde(default)]
+    decoder: bool,
+}
+
 async fn recover(
     State(app): State<App>,
     RoutePath(token): RoutePath<Uuid>,
+    choice: Option<Json<RecoveryRequest>>,
 ) -> ApiResult<Json<Playback>> {
     let _permit = app.prepares.try_acquire().map_err(|_| {
         ApiError(
@@ -1157,7 +1236,7 @@ async fn recover(
             "正在打开其他分集，请稍后重试".to_owned(),
         )
     })?;
-    let (media, source, cancel) = {
+    let (media, source, compatible_source, cancel) = {
         let sessions = app.sessions.lock().await;
         let current = sessions
             .iter()
@@ -1166,13 +1245,15 @@ async fn recover(
         (
             current.media.clone(),
             current.source.clone(),
+            current.compatible_source.clone(),
             current.cancel.clone(),
         )
     };
-    let media = tokio::select! {
+    let (media, source, compatible) = tokio::select! {
         biased;
         _ = cancel.cancelled() => return Err(ApiError::gone()),
-        result = media.recover(&source) => result.map_err(ApiError::upstream)?,
+        result = recover_source(&media, source, compatible_source, app.full_media.clone(), choice.is_some_and(|choice| choice.decoder)) =>
+            result.map_err(ApiError::upstream)?,
     };
     let mut sessions = app.sessions.lock().await;
     let current = sessions
@@ -1193,6 +1274,7 @@ async fn recover(
         danmaku_cursors: VecDeque::new(),
         media: Arc::new(media),
         source,
+        compatible_source: None,
         scope: current.scope,
         cancel: CancellationToken::new(),
         last_sequence: 0,
@@ -1200,6 +1282,7 @@ async fn recover(
     };
     let playback = Playback {
         recoverable: false,
+        compatible,
         token: next.token,
         quality: next.source.quality,
         qualities: next.source.qualities.clone(),
@@ -1212,6 +1295,30 @@ async fn recover(
     }
     sessions.push_back(next);
     Ok(Json(playback))
+}
+
+async fn recover_source(
+    media: &RemoteMp4,
+    primary: SelectedSource,
+    mut compatible: Option<SelectedSource>,
+    client: reqwest::Client,
+    decoder: bool,
+) -> Result<(RemoteMp4, SelectedSource, bool)> {
+    if decoder && let Some(candidate) = compatible.take() {
+        match RemoteMp4::open_source(client.clone(), &candidate).await {
+            Ok(media) => return Ok((media, candidate, true)),
+            Err(error) if !media.can_recover(&primary) => return Err(error),
+            Err(_) => {}
+        }
+    }
+    match media.recover(&primary).await {
+        Ok(media) => Ok((media, primary, false)),
+        Err(error) => {
+            let candidate = compatible.ok_or(error)?;
+            let media = RemoteMp4::open_source(client, &candidate).await?;
+            Ok((media, candidate, true))
+        }
+    }
 }
 
 async fn next_season(

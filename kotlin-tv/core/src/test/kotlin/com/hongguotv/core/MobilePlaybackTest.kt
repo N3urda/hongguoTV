@@ -16,8 +16,14 @@ import org.junit.Test
 
 class MobilePlaybackTest {
     private val device = mapOf("device_id" to "123456", "iid" to "654321", "cdid" to "test-device")
-    private fun model(id: String = "123", typed: Boolean = false, stringModel: Boolean = false): String {
+    private fun model(
+        id: String = "123",
+        typed: Boolean = false,
+        stringModel: Boolean = false,
+        onlyBytevc2: Boolean = false,
+    ): String {
         val model = JSONObject("""{"video_list":[{"video_meta":{"codec_type":"bytevc2","vwidth":720,"vheight":1280},"main_url":"https://example.org/unsupported"},{"video_meta":{"codec_type":"h264","vwidth":720,"vheight":1280},"main_url":"https://example.org/video"}]}""")
+        if (onlyBytevc2) model.getJSONArray("video_list").remove(1)
         val entries = JSONObject().put(id, JSONObject().put("video_model", if (stringModel) model.toString() else model))
         return JSONObject().put("code", 0).put("data", if (typed) JSONObject().put("1004", entries) else entries).toString()
     }
@@ -28,6 +34,46 @@ class MobilePlaybackTest {
                 .code(200).message("OK").body(body.toResponseBody()).build()
         }.build()
     private val signer = MobilePlaybackSigner { url, _, _ -> MobileSignedRequest(url, emptyMap()) }
+
+    @Test fun currentAppSignerNegotiatesCompatibleCodecWithoutForwardingSigningHeaders() {
+        var requests = 0
+        var signedBody = byteArrayOf()
+        val native = object : MobilePlaybackSigner {
+            override val currentAppProtocol = true
+            override fun sign(url: String, body: ByteArray, device: Map<String, String>): MobileSignedRequest {
+                signedBody = body
+                return MobileSignedRequest(url, mapOf("X-Medusa" to "local-test-only"))
+            }
+        }
+        val apiModel = JSONObject(model(onlyBytevc2 = true))
+        apiModel.getJSONObject("data").getJSONObject("123").getJSONObject("video_model")
+            .put("fallback_api", JSONObject().put("fallback_api", "https://vas.example.org/video/fplay?codec_type=4"))
+        val transport = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            requests++
+            val payload = if (requests == 1) {
+                assertEquals("reading.snssdk.com", request.url.host)
+                assertEquals("74532", request.url.queryParameter("version_code"))
+                assertEquals("local-test-only", request.header("X-Medusa"))
+                assertArrayEquals(signedBody, Buffer().apply { request.body!!.writeTo(this) }.readByteArray())
+                val body = JSONObject(GZIPInputStream(signedBody.inputStream()).reader().readText())
+                assertEquals("preload", body.getString("dr_scene"))
+                assertEquals(2, body.getJSONObject("biz_param").getInt("device_level"))
+                apiModel.toString()
+            } else {
+                assertEquals("vas.example.org", request.url.host)
+                assertEquals("1", request.url.queryParameter("codec_type"))
+                assertNull(request.header("X-Medusa"))
+                assertNull(request.header("Cookie"))
+                """{"video_info":{"data":{"video_list":{"video_1":{"codec_type":"h265","vwidth":1920,"vheight":1080,"main_url":"https://example.org/cdn.mp4"}}}}}"""
+            }
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                .body(payload.toResponseBody()).build()
+        }.build()
+        val ladder = MobilePlayback.ladder("123", device, transport, native, 1000)
+        assertEquals(2, requests)
+        assertEquals("https://example.org/cdn.mp4", ladder.renditions.single().url)
+    }
 
     @Test fun supportsBothLiveResponseShapesWithoutSelectingOtherEpisodes() {
         for (typed in listOf(false, true)) for (stringModel in listOf(false, true)) {
@@ -215,6 +261,51 @@ class MobilePlaybackTest {
         assertEquals(listOf("POST", "GET"), requests.map { it.method })
     }
 
+    @Test fun bytevc2OnlyTabModelUsesAlternateMobileHostWithTheSameIdentity() {
+        val requests = mutableListOf<Request>()
+        val repository = repositoryWithModels(
+            mobile = "",
+            tab = model(stringModel = true, onlyBytevc2 = true),
+            requests = requests,
+            alternateMobile = model(typed = true),
+        )
+
+        val rendition = repository.streamLadderWithCompatibility("123").renditions.single()
+        assertEquals("https://example.org/video", rendition.url)
+        assertEquals(
+            listOf(
+                "POST" to "reading.snssdk.com",
+                "GET" to "api5-normal-sinfonlineb.fqnovel.com",
+                "POST" to "api5-normal-sinfonlineb.fqnovel.com",
+            ),
+            requests.map { it.method to it.url.host },
+        )
+        assertEquals(requests[0].url.encodedPath, requests[2].url.encodedPath)
+        for (parameter in listOf("iid", "device_id", "cdid")) {
+            assertEquals(listOf(requests[0].url.queryParameter(parameter)), requests.map { it.url.queryParameter(parameter) }.distinct())
+        }
+    }
+
+    @Test fun emptyAlternateModelRetainsTheUnsupportedTabAndPrimaryDiagnostics() {
+        val requests = mutableListOf<Request>()
+        val repository = repositoryWithModels(
+            mobile = "",
+            tab = model(onlyBytevc2 = true),
+            requests = requests,
+            alternateMobile = "",
+        )
+
+        val error = assertThrows(EmptyPlaybackResponseException::class.java) {
+            repository.streamLadderWithCompatibility("123")
+        }
+        assertFalse(error.allPlaybackModelsEmpty)
+        assertEquals("stage=mobile-model", error.suppressed.filterIsInstance<EmptyPlaybackResponseException>().single().detail)
+        assertTrue(error.suppressed.filterIsInstance<PlaybackDiagnosticException>().any {
+            it.detail.startsWith("video-tab-no-compatible-source ") && it.detail.endsWith("alternate-model=b")
+        })
+        assertEquals(listOf("POST", "GET", "POST"), requests.map { it.method })
+    }
+
     @Test fun healthyModelAndUpstreamBackoffDoNotUseTab() {
         val requests = mutableListOf<Request>()
         val healthy = repositoryWithModels(model(), requests = requests)
@@ -234,12 +325,18 @@ class MobilePlaybackTest {
         session: PlaybackDeviceSession = PlaybackDeviceSession { DeviceRegister.Registered("123456", "654321") },
         clock: () -> Long = System::currentTimeMillis,
         tabFailure: IOException? = null,
+        alternateMobile: String? = null,
     ): ContentRepository {
         val client = OkHttpClient.Builder().addInterceptor { chain ->
             val request = chain.request()
             requests += request
             if (request.method == "GET" && tabFailure != null) throw tabFailure
-            val body = if (request.method == "POST") mobile else tab
+            val body = when {
+                request.method == "GET" -> tab
+                request.url.host == "api5-normal-sinfonlineb.fqnovel.com" ->
+                    checkNotNull(alternateMobile) { "Unexpected alternate mobile model request" }
+                else -> mobile
+            }
             Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
                 .code(200).message("OK").body(body.toResponseBody()).apply {
                     retryAfter?.let { header("Retry-After", it) }

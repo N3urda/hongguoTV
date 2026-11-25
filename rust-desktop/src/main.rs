@@ -87,13 +87,15 @@ fn desktop(runtime: tokio::runtime::Runtime, server: server::RunningServer) -> R
         .strip_suffix("index.html")
         .unwrap_or(&server.url)
         .to_owned();
+    let downloads = scope.clone();
     let webview = WebViewBuilder::new()
         .with_background_color((17, 19, 23, 255))
         .with_url(&server.url)
         .with_navigation_handler(move |url| url.starts_with(&scope))
-        .with_new_window_req_handler(|url, _| {
+        .with_new_window_req_handler(move |url, _| {
             if hongguo_desktop::catalog::is_official_player_url(&url)
                 || hongguo_desktop::updates::is_project_url(&url)
+                || hongguo_desktop::updates::is_local_download(&url, &downloads)
             {
                 std::thread::spawn(move || open_external(&url));
             }

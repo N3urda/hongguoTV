@@ -5,7 +5,7 @@ use anyhow::{Context, Result, ensure};
 use jni::{
     JNIEnv,
     objects::{JIntArray, JObject, JString},
-    sys::{jboolean, jint, jlong, jlongArray, jstring},
+    sys::{jboolean, jint, jintArray, jlong, jlongArray, jstring},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -16,11 +16,16 @@ use crate::catalog_rules::{
     number,
 };
 use crate::range::{ByteRange, RangeError, validate_response};
+use crate::update_routes::UpdateRoute;
 use crate::{Rendition, resume_target, select_rendition};
 
 #[derive(Deserialize)]
 #[serde(tag = "operation", rename_all = "snake_case")]
 enum CatalogCall {
+    UpdateUrls {
+        route: UpdateRoute,
+        origin: String,
+    },
     DiscoveryRequest {
         filters: BTreeMap<String, String>,
         cursor: Option<DiscoveryPosition>,
@@ -55,6 +60,12 @@ fn catalog_value(arguments: &str, response: &str) -> Result<Value> {
         Ok(root)
     };
     Ok(match request {
+        CatalogCall::UpdateUrls { route, origin } => {
+            let url = url::Url::parse(&origin).map_err(|_| anyhow::anyhow!("更新地址无效"))?;
+            let urls = route.urls(&url);
+            ensure!(!urls.is_empty(), "更新地址无效");
+            json!({"urls": urls.iter().map(url::Url::as_str).collect::<Vec<_>>()})
+        }
         CatalogCall::DiscoveryRequest { filters, cursor } => {
             ensure!(valid_discovery_filters(&filters), "筛选条件无效");
             ensure!(
@@ -116,6 +127,39 @@ fn catalog_value(arguments: &str, response: &str) -> Result<Value> {
             })
         }
     })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_hongguotv_core_RustPlaybackCore_nativeVideoDecoderOrder(
+    env: JNIEnv<'_>,
+    _this: JObject<'_>,
+    packed: JIntArray<'_>,
+) -> jintArray {
+    let Ok(length) = env.get_array_length(&packed) else {
+        return std::ptr::null_mut();
+    };
+    if !(0..=4096).contains(&length) {
+        return std::ptr::null_mut();
+    }
+    let mut flags = vec![0; length as usize];
+    if env.get_int_array_region(&packed, 0, &mut flags).is_err() {
+        return std::ptr::null_mut();
+    }
+    let rows: Vec<_> = flags
+        .iter()
+        .map(|value| (value & 1 != 0, value & 2 != 0))
+        .collect();
+    let order: Vec<_> = crate::video_decoder_order(&rows)
+        .into_iter()
+        .map(|index| index as jint)
+        .collect();
+    let Ok(result) = env.new_int_array(order.len() as jint) else {
+        return std::ptr::null_mut();
+    };
+    if env.set_int_array_region(&result, 0, &order).is_err() {
+        return std::ptr::null_mut();
+    }
+    result.into_raw()
 }
 
 #[unsafe(no_mangle)]

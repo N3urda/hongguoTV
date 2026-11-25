@@ -66,6 +66,10 @@ impl PlaybackModel {
     /// Decode a batch response, matching the requested episode exactly. Never select
     /// the first available episode when that episode is absent or rejected.
     pub fn decode_response(bytes: &[u8], episode: &str) -> Result<Self, ModelError> {
+        Self::from_value(&Self::response_model(bytes, episode)?)
+    }
+
+    pub(crate) fn response_model(bytes: &[u8], episode: &str) -> Result<Value, ModelError> {
         if episode.is_empty() || episode.len() > 30 || !episode.bytes().all(|b| b.is_ascii_digit())
         {
             return Err(ModelError::InvalidResponse);
@@ -74,7 +78,7 @@ impl PlaybackModel {
         check_status(&root)?;
         let data = root.get("data").ok_or(ModelError::InvalidResponse)?;
         check_status(data)?;
-        Self::from_batch_entry(data.get("1004").unwrap_or(data), episode)
+        Self::batch_model(data.get("1004").unwrap_or(data), episode)
     }
 
     #[cfg(feature = "registered")]
@@ -86,17 +90,17 @@ impl PlaybackModel {
         }
         let data = root.get("data").ok_or(ModelError::InvalidResponse)?;
         check_status(data)?;
-        Self::from_batch_entry(data.get("video_model_data").unwrap_or(data), episode)
+        Self::from_value(&Self::batch_model(
+            data.get("video_model_data").unwrap_or(data),
+            episode,
+        )?)
     }
 
-    fn from_batch_entry(entries: &Value, episode: &str) -> Result<Self, ModelError> {
+    fn batch_model(entries: &Value, episode: &str) -> Result<Value, ModelError> {
         let entry = batch_entry(entries, episode)?;
         check_status(entry)?;
-        Self::from_value(
-            entry
-                .get("video_model")
-                .ok_or(ModelError::NoPlayableSource)?,
-        )
+        object_model(entry.get("video_model").ok_or(ModelError::EpisodeMissing)?)
+            .map(Cow::into_owned)
     }
 
     /// Single-video responses must not silently select a different batch entry.

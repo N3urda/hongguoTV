@@ -43,11 +43,34 @@ function externalLink(node, label, href) {
 }
 
 function updatePanel(panel, signal, ui) {
-  const { node, button, request } = ui;
+  const { node, button, request, preferences, savePreference } = ui;
   const version = node("p", "meta settings-version");
   const notice = node("p", "settings-note");
   notice.setAttribute("role", "status");
   const download = node("div");
+  const line = node("label", "settings-row");
+  const route = node("select");
+  for (const [value, title] of [
+    ["AUTOMATIC", "自动线路"], ["GITHUB", "GitHub 直连"],
+    ["GHFAST", "ghfast.top"], ["GH_PROXY", "gh-proxy.org"],
+  ]) {
+    const option = node("option", "", title);
+    option.value = value;
+    route.append(option);
+  }
+  route.value = preferences().update_route ?? "AUTOMATIC";
+  route.addEventListener("change", async () => {
+    route.disabled = true;
+    try {
+      await savePreference("update_route", route.value);
+    } catch (error) {
+      if (!signal.aborted) notice.textContent = error.message;
+    } finally {
+      route.value = preferences().update_route ?? "AUTOMATIC";
+      route.disabled = false;
+    }
+  });
+  line.append(node("span", "", "安装包下载线路"), route);
   const check = button("检查更新", async () => {
     check.disabled = true;
     notice.textContent = "正在检查…";
@@ -56,14 +79,20 @@ function updatePanel(panel, signal, ui) {
       const update = await request("api/update", { signal });
       if (signal.aborted) return;
       notice.textContent = update ? "发现桌面版 " + update.version : "当前版本已是最新";
-      if (update) download.append(externalLink(node, "查看更新", update.page));
+      if (update) {
+        download.append(externalLink(node, "查看发布页", update.page));
+        if (update.downloadable) {
+          const path = "api/update/download?" + new URLSearchParams({ version: update.version });
+          download.append(externalLink(node, "下载安装包", path));
+        }
+      }
     } catch (error) {
       if (!signal.aborted) notice.textContent = error.message;
     } finally {
       check.disabled = false;
     }
   }, "primary");
-  panel.append(node("h2", "", "检查更新"), version, check, notice, download);
+  panel.append(node("h2", "", "检查更新"), version, line, check, notice, download);
   request("api/app", { signal }).then(app => {
     if (!signal.aborted) version.textContent = "当前版本 · " + app.version;
   }).catch(() => {});

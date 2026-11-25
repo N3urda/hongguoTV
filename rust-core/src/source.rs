@@ -122,6 +122,25 @@ impl Ladder {
             key: row.key,
         })
     }
+
+    pub fn avc_alternative(&self, selected: &SelectedSource) -> Option<SelectedSource> {
+        if self
+            .variants
+            .iter()
+            .any(|row| row.url == selected.url && row.is_avc())
+        {
+            return None;
+        }
+        let mut ladder = self.clone();
+        ladder.variants.retain(|row| {
+            row.is_avc()
+                && row.url != selected.url
+                && selected.backup_url.as_ref() != Some(&row.url)
+        });
+        let mut result = ladder.select(selected.quality, None)?;
+        result.qualities.clone_from(&selected.qualities);
+        Some(result)
+    }
 }
 
 /// The operator supplies playable HTTPS URLs from a source authorized for this app.
@@ -538,7 +557,7 @@ mod tests {
                 "video_list": [
                     {"quality_desc": "720p", "codec_type": "hevc", "main_url": "https://media.example/hevc.mp4"},
                     {"quality_desc": "720p", "codec_type": "avc1", "main_url": "https://media.example/avc.mp4", "backup_url_1": "https://backup.example/avc.mp4"},
-                    {"quality_desc": "1080p", "codec_type": "h264", "main_url": "https://media.example/1080.mp4"}
+                    {"quality_desc": "1080p", "codec_type": "hevc", "main_url": "https://media.example/1080.mp4"}
                 ]
             }}]
         })).unwrap();
@@ -547,6 +566,11 @@ mod tests {
         let selected = ladder.clone().select(720, None).unwrap();
         assert_eq!(selected.qualities, [720, 1080]);
         assert_eq!(selected.url.path(), "/avc.mp4");
+        assert!(ladder.avc_alternative(&selected).is_none());
+        let primary = ladder.clone().select(1080, None).unwrap();
+        let compatible = ladder.avc_alternative(&primary).unwrap();
+        assert_eq!(compatible.url.path(), "/avc.mp4");
+        assert_eq!(compatible.qualities, [720, 1080]);
         assert_eq!(
             selected.backup_url.unwrap().host_str(),
             Some("backup.example")
