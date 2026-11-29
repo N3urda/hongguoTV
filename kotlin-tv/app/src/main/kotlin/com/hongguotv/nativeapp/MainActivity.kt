@@ -5277,6 +5277,11 @@ class MainActivity : Activity() {
         }
     }
 
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (::updater.isInitialized) updater.onStoragePermissionResult(requestCode, grantResults)
+    }
+
     override fun onResume() {
         super.onResume()
         phoneConsole.resume()

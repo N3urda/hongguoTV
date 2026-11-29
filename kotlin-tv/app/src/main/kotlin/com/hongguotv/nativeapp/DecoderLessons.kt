@@ -33,9 +33,12 @@ internal class DecoderLessons {
 
     @Synchronized fun keys(): Set<String> = failed.toSet()
 
-    @Synchronized fun restore(keys: Set<String>) {
+    @Synchronized fun restore(keys: Set<String>, retryAutomaticHevc: Boolean = false) {
         failed.clear()
-        failed += keys.filter { it.count { c -> c == '|' } == 3 }.take(128)
+        failed += keys.filter { key ->
+            val parts = key.split('|')
+            parts.size == 4 && !(retryAutomaticHevc && parts[0].endsWith("/AUTOMATIC") && parts[1] == "hevc")
+        }.take(128)
     }
 
     @Synchronized fun reset() = failed.clear()

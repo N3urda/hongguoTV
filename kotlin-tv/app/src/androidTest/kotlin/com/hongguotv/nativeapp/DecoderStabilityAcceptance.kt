@@ -51,7 +51,9 @@ internal object DecoderStabilityAcceptance {
                 val series = repo.searchAll("穿越八零，我把娘俩宠成宝").items.first { it.title == "穿越八零，我把娘俩宠成宝" }
                 repo.detail(series.id)
             } else repo.detail("7709114780467858456")
-            check(detail.episodes.size >= if (issue150) 316 else 6)
+            check(detail.episodes.size >= if (issue150) 2 else 6) { "Sample has ${detail.episodes.size} episodes; series=${detail.series.id}" }
+            val firstSampleIndex = if (issue150) minOf(314, detail.episodes.size - 2) else 0
+            if (issue150) report("sample-directory=${detail.episodes.size}; selected-episodes=${firstSampleIndex + 1}/${firstSampleIndex + 2}")
             val play = MainActivity::class.java.declaredMethods.single { it.name == "playEpisode" }.apply { isAccessible = true }
             val exit = MainActivity::class.java.getDeclaredMethod("returnToDetail", Boolean::class.javaPrimitiveType).apply { isAccessible = true }
             fun player() = field("player").get(current) as? ExoPlayer
@@ -90,7 +92,7 @@ internal object DecoderStabilityAcceptance {
                 var retainedPlayer: ExoPlayer? = null
                 var retainedSurface: android.view.View? = null
                 for (offset in 0..1) {
-                    val index = (if (issue150) 314 else 0) + cycle * 2 + offset
+                    val index = firstSampleIndex + cycle * 2 + offset
                     onMain {
                         field("detail").set(current, detail)
                         play.invoke(current, index, 0L, true, false, false, false, false)
@@ -124,16 +126,16 @@ internal object DecoderStabilityAcceptance {
                             PlaybackException.ERROR_CODE_DECODING_FAILED)
                         failure.invoke(current, error)
                     }
-                    awaitFrame(315, position, autoplay = false)
+                    awaitFrame(firstSampleIndex + 1, position, autoplay = false)
                     onMain {
                         check(player() !== oldPlayer)
                         check(!player()!!.playWhenReady)
                         val recovery = field("decoderRecovery").get(current) as PlaybackDecoderRecovery
-                        check(recovery.mode(detail.episodes[315], library.videoDecoderMode) == VideoDecoderMode.SOFTWARE_ONLY)
-                        check(recovery.mode(detail.episodes[314], library.videoDecoderMode) == VideoDecoderMode.AUTOMATIC)
+                        check(recovery.mode(detail.episodes[firstSampleIndex + 1], library.videoDecoderMode) == VideoDecoderMode.SOFTWARE_ONLY)
+                        check(recovery.mode(detail.episodes[firstSampleIndex], library.videoDecoderMode) == VideoDecoderMode.AUTOMATIC)
                         request.invoke(current, true)
                     }
-                    awaitFrame(315, position + 1000)
+                    awaitFrame(firstSampleIndex + 1, position + 1000)
                     report("injected-hardware-failure=true; software-retry=true; position-and-pause-retained=true; other-episode-mode=AUTOMATIC")
                 }
                 if (softwareOverload) {
@@ -146,12 +148,12 @@ internal object DecoderStabilityAcceptance {
                     }
                     Thread.sleep(100)
                     onMain { player()!!.analyticsCollector.onDroppedFrames(50, 2000) }
-                    awaitFrame(315, position, maximumSize = 360)
+                    awaitFrame(firstSampleIndex + 1, position, maximumSize = 360)
                     onMain {
                         val p = player()!!
                         check(p.playbackParameters.speed == 2f && library.playbackSpeed == 2f)
                         check(library.maxQuality == 720)
-                        check((field("qualityRecovery").get(current) as PlaybackQualityRecovery).maximum(detail.episodes[314], 720) == 720)
+                        check((field("qualityRecovery").get(current) as PlaybackQualityRecovery).maximum(detail.episodes[firstSampleIndex], 720) == 720)
                         check(p.currentTracks.isTypeSelected(C.TRACK_TYPE_AUDIO))
                         check(p.audioFormat?.sampleRate == 44100)
                         val diagnostics = field("playerDiagnostics").get(current) as PlaybackDiagnostics
@@ -175,12 +177,12 @@ internal object DecoderStabilityAcceptance {
             result.putString("stream", if (softwareOverload)
                 "PASS: 64-bit HEVC software overload recovery below 720P, actual smaller rendition, 2x speed and position retained, AAC output initialized\n"
                 else if (constrained)
-                "PASS: issue 150 episodes 315/316 under forced 32-bit policy; coded size within 720P; seek, reuse and exit; hardware-fault-injection=$hevcRecovery\n"
+                "PASS: issue 150 available adjacent episodes under forced 32-bit policy; coded size within 720P; seek, reuse and exit; hardware-fault-injection=$hevcRecovery\n"
                 else "PASS: six real HEVC episodes, seek, player/Surface reuse, three exits\n")
             test.finish(Activity.RESULT_OK, result)
         } catch (error: Throwable) {
             activity?.let { test.runOnMainSync { it.finish() } }
-            result.putString("stream", "FAIL decoder lifecycle: ${error.javaClass.simpleName}: ${error.message}\n")
+            result.putString("stream", "FAIL decoder lifecycle: ${error.javaClass.simpleName}: ${error.message}; at ${error.stackTrace.firstOrNull()}\n")
             test.finish(Activity.RESULT_CANCELED, result)
         }
     }

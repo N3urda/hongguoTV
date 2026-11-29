@@ -34,14 +34,32 @@ class HevcDecoderCompatibilityTest {
         assertTrue(acceptsPlaybackTrack(null, PlaybackSafetyPolicy(), VideoDecoderMode.SOFTWARE_ONLY, "episode/SOFTWARE_ONLY"))
     }
 
-    @Test fun overstatedLevelUsesCompatibleSoftwareWithoutRelaxingHardwareChecks() {
+    @Test fun knownOverstatedMainLevelPrefersValidatedHardwareBeforeSoftware() {
         val hardware = codec(false)
         val software = codec(true)
         assertFalse(software.isFormatSupported(highLevel))
-        assertEquals(listOf(software), videoDecoderCandidates(listOf(hardware, software), highLevel, VideoDecoderMode.AUTOMATIC))
-        assertEquals(emptyList<MediaCodecInfo>(), videoDecoderCandidates(listOf(hardware), highLevel, VideoDecoderMode.AUTOMATIC))
+        assertEquals(listOf(hardware, software), videoDecoderCandidates(listOf(hardware, software), highLevel, VideoDecoderMode.AUTOMATIC))
+        assertEquals(listOf(hardware), videoDecoderCandidates(listOf(hardware), highLevel, VideoDecoderMode.AUTOMATIC))
         assertEquals(listOf(hardware, software), videoDecoderCandidates(listOf(hardware, software), highLevel, VideoDecoderMode.COMPATIBLE_HARDWARE))
         assertEquals(listOf(software), videoDecoderCandidates(listOf(hardware, software), highLevel, VideoDecoderMode.SOFTWARE_ONLY))
+    }
+
+    @Test fun automaticLevelWorkaroundDoesNotAdmitOtherProfilesSizesRatesOrUnknownLevels() {
+        val hardware = codec(false)
+        val software = codec(true)
+        val invalid = listOf(
+            highLevel.buildUpon().setCodecs("hvc1.2.4.L186").build(),
+            highLevel.buildUpon().setWidth(3840).setHeight(2160).build(),
+            highLevel.buildUpon().setFrameRate(60f).build(),
+            highLevel.buildUpon().setCodecs("hvc1.1.6.L180").build(),
+            highLevel.buildUpon().setCodecs(null).build(),
+            highLevel.buildUpon().setWidth(-1).build(),
+        )
+        invalid.forEach { assertFalse(supportsCompatibleHevc(hardware, it, VideoDecoderMode.AUTOMATIC)) }
+        assertTrue(supportsCompatibleHevc(hardware, highLevel.buildUpon().setFrameRate(-1f).build(), VideoDecoderMode.AUTOMATIC))
+        assertFalse(supportsCompatibleHevc(software, highLevel, VideoDecoderMode.AUTOMATIC))
+        assertFalse(supportsCompatibleHevc(hardware, highLevel, VideoDecoderMode.SOFTWARE_ONLY))
+        assertTrue(supportsCompatibleHevc(hardware, highLevel.buildUpon().setWidth(1080).setHeight(1920).build(), VideoDecoderMode.AUTOMATIC))
     }
 
     @Test fun softwareLevelToleranceDoesNotAlsoIgnoreProfileAndSizeMismatches() {
