@@ -25,7 +25,12 @@ object CodecCapabilities {
         // v1 banned a codec/size globally after any failure. Those verdicts cannot be migrated.
         val store = context.getSharedPreferences("native-decoder-lessons-v2", Context.MODE_PRIVATE)
         prefs = store
-        lessons.restore(store.getStringSet("failures", emptySet()) ?: emptySet())
+        // Earlier automatic mode could reject Main@L6.2 without ever trying compatible hardware.
+        // Re-evaluate those old HEVC verdicts once; retain manual hardware/software failures.
+        val retryAutomaticHevc = store.getInt("automatic_hevc_policy", 0) < 1
+        lessons.restore(store.getStringSet("failures", emptySet()) ?: emptySet(), retryAutomaticHevc)
+        if (retryAutomaticHevc) store.edit().putInt("automatic_hevc_policy", 1)
+            .putStringSet("failures", lessons.keys()).apply()
     }
 
     fun mime(codec: String): String? =

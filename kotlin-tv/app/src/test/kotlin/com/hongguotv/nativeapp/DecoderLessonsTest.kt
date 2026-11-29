@@ -51,4 +51,26 @@ class DecoderLessonsTest {
         assertEquals(0, revived.size())
         assertFalse(revived.fails("avc1", 1080, 1920, scope))
     }
+
+    @Test fun upgradingHevcPolicyRetriesOnlyOldAutomaticHevcVerdicts() {
+        val old = DecoderLessons()
+        old.remember("hvc1", 480, 854, "episode/AUTOMATIC")
+        old.remember("avc1", 480, 854, "episode/AUTOMATIC")
+        old.remember("hvc1", 480, 854, "episode/COMPATIBLE_HARDWARE")
+        old.remember("hvc1", 480, 854, "episode/SOFTWARE_ONLY")
+        val migrated = DecoderLessons()
+        migrated.restore(old.keys(), retryAutomaticHevc = true)
+        assertFalse(migrated.fails("hvc1", 480, 854, "episode/AUTOMATIC"))
+        assertTrue(migrated.fails("avc1", 480, 854, "episode/AUTOMATIC"))
+        assertTrue(migrated.fails("hvc1", 480, 854, "episode/COMPATIBLE_HARDWARE"))
+        assertTrue(migrated.fails("hvc1", 480, 854, "episode/SOFTWARE_ONLY"))
+    }
+
+    @Test fun newAutomaticHevcFailuresRemainEffectiveOnSubsequentRestarts() {
+        val current = DecoderLessons()
+        current.remember("hvc1", 480, 854, "episode/AUTOMATIC")
+        val restarted = DecoderLessons()
+        restarted.restore(current.keys())
+        assertTrue(restarted.fails("hvc1", 480, 854, "episode/AUTOMATIC"))
+    }
 }
