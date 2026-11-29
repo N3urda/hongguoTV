@@ -6,6 +6,8 @@ import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.mediacodec.MediaCodecInfo
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
+import androidx.media3.exoplayer.mediacodec.MediaCodecUtil
+import android.media.MediaCodecInfo.CodecProfileLevel
 import com.hongguotv.core.VideoTracks
 
 @UnstableApi
@@ -35,7 +37,24 @@ internal fun videoDecoderCandidates(
         if (it.softwareOnly) supportsSoftwareFormat(it, format) else mode != VideoDecoderMode.SOFTWARE_ONLY
     },
     { it.softwareOnly }, { it.hardwareAccelerated }, { it.isFormatSupported(format) },
-) { mode == VideoDecoderMode.COMPATIBLE_HARDWARE && supportsHevcWithoutLevel(it, format) }
+) { supportsCompatibleHevc(it, format, mode) }
+
+/** The source commonly declares Main@L6.2 even for small SDR video. Only relax that known
+ * declaration, within 1080P/30fps and the decoder's actual profile/size/rate capabilities.
+ * Low-memory limits and runtime software fallback still apply before/after codec creation. */
+@UnstableApi
+internal fun supportsCompatibleHevc(codec: MediaCodecInfo, format: Format, mode: VideoDecoderMode): Boolean {
+    if (mode == VideoDecoderMode.SOFTWARE_ONLY) return false
+    if (mode == VideoDecoderMode.COMPATIBLE_HARDWARE) return supportsHevcWithoutLevel(codec, format)
+    val profile = MediaCodecUtil.getCodecProfileAndLevel(format) ?: return false
+    if (profile.first != CodecProfileLevel.HEVCProfileMain ||
+        profile.second != CodecProfileLevel.HEVCMainTierLevel62 ||
+        minOf(format.width, format.height) !in 1..1080 || maxOf(format.width, format.height) > 1920 ||
+        format.frameRate > 30f) return false
+    // Missing frame rate is not permission to skip the device's rate limit.
+    return supportsHevcWithoutLevel(codec,
+        if (format.frameRate <= 0) format.buildUpon().setFrameRate(30f).build() else format)
+}
 
 internal data class VideoDecoderSupport(val playable: Boolean, val softwareOnly: Boolean)
 

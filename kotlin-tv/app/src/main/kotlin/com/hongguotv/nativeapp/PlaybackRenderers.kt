@@ -81,7 +81,7 @@ private class PlaybackVideoRenderer(
         val mode = videoDecoderMode()
         val canUseDecoder = supportsSoftwareFormat(codecInfo, newFormat) ||
             (mode != VideoDecoderMode.SOFTWARE_ONLY && (codecInfo.isFormatSupported(newFormat) ||
-                (mode == VideoDecoderMode.COMPATIBLE_HARDWARE && supportsHevcWithoutLevel(codecInfo, newFormat))))
+                supportsCompatibleHevc(codecInfo, newFormat, mode)))
         if (!canUseDecoder || initializedMode != null && initializedMode != mode) {
             return DecoderReuseEvaluation(
                 codecInfo.name,

@@ -51,7 +51,7 @@ internal object DecoderStabilityAcceptance {
                 val series = repo.searchAll("穿越八零，我把娘俩宠成宝").items.first { it.title == "穿越八零，我把娘俩宠成宝" }
                 repo.detail(series.id)
             } else repo.detail("7709114780467858456")
-            check(detail.episodes.size >= if (issue150) 316 else 6)
+            check(detail.episodes.size >= if (issue150) 316 else 6) { "Sample has ${detail.episodes.size} episodes; series=${detail.series.id}" }
             val play = MainActivity::class.java.declaredMethods.single { it.name == "playEpisode" }.apply { isAccessible = true }
             val exit = MainActivity::class.java.getDeclaredMethod("returnToDetail", Boolean::class.javaPrimitiveType).apply { isAccessible = true }
             fun player() = field("player").get(current) as? ExoPlayer
@@ -180,7 +180,7 @@ internal object DecoderStabilityAcceptance {
             test.finish(Activity.RESULT_OK, result)
         } catch (error: Throwable) {
             activity?.let { test.runOnMainSync { it.finish() } }
-            result.putString("stream", "FAIL decoder lifecycle: ${error.javaClass.simpleName}: ${error.message}\n")
+            result.putString("stream", "FAIL decoder lifecycle: ${error.javaClass.simpleName}: ${error.message}; at ${error.stackTrace.firstOrNull()}\n")
             test.finish(Activity.RESULT_CANCELED, result)
         }
     }
