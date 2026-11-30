@@ -5,6 +5,7 @@ import android.view.View
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.media3.common.*
+import androidx.media3.exoplayer.DecoderCounters
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.ui.PlayerView
@@ -68,6 +69,7 @@ class PlaybackQueueTest {
         var playing = true
         var state = Player.STATE_READY
         var bufferedPosition = 0L
+        var videoCounters: DecoderCounters? = null
         var speed = 1f
         val player =
             Proxy.newProxyInstance(
@@ -85,6 +87,7 @@ class PlaybackQueueTest {
                     "getCurrentMediaItemIndex" -> index
                     "getCurrentPosition" -> position
                     "getBufferedPosition" -> bufferedPosition
+                    "getVideoDecoderCounters" -> videoCounters
                     "getDuration" -> 90000L
                     "getPlaybackState" -> state
                     "getPlaybackParameters" -> PlaybackParameters(speed)
@@ -370,7 +373,29 @@ class PlaybackQueueTest {
     }
 
     @Test
-    fun manualSwitchRestartsTheSelectedEpisodeWhenReadyProducesNoFrame() = fixture { activity, fake, library, _ ->
+    fun queuedEpisodeKeepsPlayingWhenOnlyTheFirstFrameCallbackIsMissing() = fixture { activity, fake, library, _ ->
+        blockDuplicateMetadataRequests(activity)
+        invoke(activity, "queuePreparedEpisode", "102:${library.maxQuality}")
+        fake.index = 1
+        val counters = DecoderCounters().apply { renderedOutputBufferCount = 1200 }
+        fake.videoCounters = counters
+        assertEquals(true, invoke(activity, "advanceQueuedEpisode", 90_000L, true))
+
+        (get(activity, "tick") as Runnable).run()
+        repeat(26) {
+            fake.position += 1000L
+            counters.renderedOutputBufferCount += 25
+            ShadowLooper.idleMainLooper(1, TimeUnit.SECONDS)
+        }
+
+        assertFalse("A normally rendering episode must not restart", fake.calls.contains("release"))
+        assertEquals(false, get(activity, "waitingForFirstFrame"))
+        assertEquals("102", fake.items.single().mediaId)
+        assertTrue(checkNotNull(library.progress("1")).position >= 20_000L)
+    }
+
+    @Test
+    fun manualSwitchRestartsTheSelectedEpisodeWhenOnlyThePlayheadAdvances() = fixture { activity, fake, library, _ ->
         blockDuplicateMetadataRequests(activity)
         library.autoNext = false
         set(activity, "playerView", PlayerView(activity))
@@ -380,9 +405,14 @@ class PlaybackQueueTest {
         ShadowLooper.idleMainLooper()
         assertEquals("102", fake.items.single().mediaId)
         assertEquals(true, get(activity, "waitingForFirstFrame"))
+        // The audio clock may run even if a retained decoder emits no new video.
+        fake.videoCounters = DecoderCounters().apply { renderedOutputBufferCount = 1200 }
 
         (get(activity, "tick") as Runnable).run()
-        ShadowLooper.idleMainLooper(19, TimeUnit.SECONDS)
+        repeat(19) {
+            fake.position += 1000L
+            ShadowLooper.idleMainLooper(1, TimeUnit.SECONDS)
+        }
         assertFalse(fake.calls.contains("release"))
         ShadowLooper.idleMainLooper(2, TimeUnit.SECONDS)
 

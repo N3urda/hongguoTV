@@ -21,6 +21,7 @@ import android.view.*
 import android.view.inputmethod.InputMethodManager
 import android.widget.*
 import androidx.media3.common.*
+import androidx.media3.exoplayer.DecoderCounters
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.analytics.AnalyticsListener
@@ -354,6 +355,8 @@ class MainActivity : Activity() {
     private var firstFrameWaitSince: Long? = null
     private var firstFrameBufferedPosition = 0L
     private var firstFrameRetried = false
+    private data class FirstFrameProgress(val counters: DecoderCounters, val frames: Int, val positionMs: Long)
+    private var firstFrameProgress: FirstFrameProgress? = null
     private var hideAutoplayOverlay = false
     private var recoveryDisplayActive = false
     private var allowSlowRecovery = false
@@ -532,12 +535,12 @@ class MainActivity : Activity() {
                         lastPlaybackDiagnosticAt = now
                     }
                     player?.let { p ->
-                        if (recoverStalledFirstFrame(p, now)) return@let
-                        val frames = p.videoDecoderCounters?.renderedOutputBufferCount
+                        val counters = p.videoDecoderCounters?.also { it.ensureUpdated() }
+                        if (recoverStalledFirstFrame(p, now, counters)) return@let
                         if (stallGuard.offer(
                             episodeId = detail?.episodes?.getOrNull(episodeIndex).orEmpty(),
                             now = now,
-                            frames = frames,
+                            frames = counters?.renderedOutputBufferCount,
                             eligible = playbackReady && !waitingForFirstFrame && !playError &&
                                 pendingSeek == null && p.isPlaying && root.hasWindowFocus() &&
                                 p.playbackState == Player.STATE_READY && p.totalBufferedDuration >= 5000,
@@ -3050,7 +3053,6 @@ class MainActivity : Activity() {
         playbackHttp = claimedHttp
         video = prefetched?.video
         var firstReady = true
-        var firstFrame = true
         if (!recovering) {
             recovery.reset()
             allowSlowRecovery = false
@@ -3301,8 +3303,7 @@ class MainActivity : Activity() {
                         }
 
                         override fun onRenderedFirstFrame() {
-                            if (active() && firstFrame) {
-                                firstFrame = false
+                            if (active() && waitingForFirstFrame) {
                                 playbackFirstFrame()
                                 android.util.Log.i(
                                     "HongguoTV",
@@ -3348,7 +3349,6 @@ class MainActivity : Activity() {
                                 ) {
                                     playbackStarted = android.os.SystemClock.elapsedRealtime()
                                     firstReady = true
-                                    firstFrame = true
                                 }
                             }
                             if (active()) syncMediaSession()
@@ -4388,11 +4388,16 @@ class MainActivity : Activity() {
 
     private fun waitForEpisodeFrame(resetRetry: Boolean) {
         waitingForFirstFrame = true
-        firstFrameWaitSince = null
+        resetFirstFrameObservation()
         if (resetRetry) firstFrameRetried = false
     }
 
-    private fun recoverStalledFirstFrame(p: ExoPlayer, now: Long): Boolean {
+    private fun resetFirstFrameObservation() {
+        firstFrameWaitSince = null
+        firstFrameProgress = null
+    }
+
+    private fun recoverStalledFirstFrame(p: ExoPlayer, now: Long, counters: DecoderCounters?): Boolean {
         val state = p.playbackState
         if (!waitingForFirstFrame || playError || video == null || relaySessionId != null ||
             !p.playWhenReady || p.playbackSuppressionReason != Player.PLAYBACK_SUPPRESSION_REASON_NONE ||
@@ -4400,7 +4405,19 @@ class MainActivity : Activity() {
             p.currentMediaItem?.mediaId != detail?.episodes?.getOrNull(episodeIndex) ||
             (state != Player.STATE_BUFFERING && state != Player.STATE_READY)
         ) {
-            firstFrameWaitSince = null
+            resetFirstFrameObservation()
+            return false
+        }
+        // A renderer can keep delivering video when its first-frame callback is missed.
+        // Compare samples from the same counters object to ignore a replacement decoder's reset.
+        val previous = firstFrameProgress
+        val current = counters?.let { FirstFrameProgress(it, it.renderedOutputBufferCount, p.currentPosition) }
+        firstFrameProgress = current
+        if (current != null && previous != null && current.counters === previous.counters &&
+            current.frames > previous.frames && current.positionMs > previous.positionMs
+        ) {
+            android.util.Log.i("HGPlayback", "Video progress confirmed without first-frame callback episode=${episodeIndex + 1}")
+            playbackFirstFrame()
             return false
         }
         val buffered = p.bufferedPosition
@@ -4428,10 +4445,10 @@ class MainActivity : Activity() {
         return true
     }
 
-    // 只有真正输出首帧才清除恢复原因，READY 不代表屏幕已经出画面。
+    // 收到首帧回调或观测到视频实际出帧后，结束起播等待。
     private fun playbackFirstFrame() {
         waitingForFirstFrame = false
-        firstFrameWaitSince = null
+        resetFirstFrameObservation()
         recoveryDisplayActive = false
         allowSlowRecovery = false
         waitForEmptyPlaybackModels = false
@@ -5399,7 +5416,7 @@ class MainActivity : Activity() {
         playerBackDownTime = null
         gradualPreloader?.pause()
         stallGuard.suspendObservation()
-        firstFrameWaitSince = null
+        resetFirstFrameObservation()
         cancelNextSeason()
         searchSuggestions?.cancel()
         social.foreground(false)
