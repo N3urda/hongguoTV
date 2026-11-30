@@ -1920,7 +1920,7 @@ class MainActivity : Activity() {
                                     page = nextPage
                                     hasMore = result.hasMore && page < 100
                                     browser.append(result.items, hasMore)
-                                    if (tvSearchPanel?.showingResults == true && catalog.size < 12 && hasMore && page < 5)
+                                    if (tvSearchPanel?.showingResults == true && catalog.isEmpty() && hasMore && page < 5)
                                         browser.post { if (continuousCatalog === browser) browser.requestMore(false) }
                                 }
                             },
@@ -1951,7 +1951,7 @@ class MainActivity : Activity() {
                         ?: ContinuousCatalogView.Position(id, 0)
                 }
         browser.show(catalog, hasMore && page < 100, position)
-        if (tvSearchPanel?.showingResults == true && catalog.size < 12 && hasMore && page < 5)
+        if (tvSearchPanel?.showingResults == true && catalog.isEmpty() && hasMore && page < 5)
             browser.post { if (continuousCatalog === browser) browser.requestMore(false) }
         nav.forEach { it.nextFocusDownId = searchInput?.id ?: upper.id }
         searchInput?.nextFocusDownId = browser.grid.id

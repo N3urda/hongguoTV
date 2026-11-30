@@ -233,30 +233,20 @@ constructor(
     private fun text(
         url: String,
         signed: Signer.Request? = null,
-        retryTransient: Boolean = false,
+        retryDelaysMillis: List<Long> = emptyList(),
         client: OkHttpClient = http,
-        retryEmptyPlayback: Boolean = false,
     ): String {
         val request = signedRequest(url, signed)
         var retries = 0
         while (true) {
             try {
-                return fetchOnce(request, client, refreshTicket = retryEmptyPlayback)
+                return fetchOnce(request, client, refreshTicket = false)
             } catch (e: IOException) {
-                val temporary = PlayRetryPlan.temporary(e)
-                val delay =
-                    if (e is EmptyPlaybackResponseException) listOf(700L, 1500L).getOrNull(retries)
-                    else if (retries == 0) 700L else null
-                if (
-                    !retryTransient ||
-                        !temporary ||
-                        delay == null ||
-                        Thread.currentThread().isInterrupted
-                )
-                    throw e
-                // 空响应最多三次读取；连接故障仍只重试一次，不改变搜索、榜单的原有预算。
+                val delay = retryDelaysMillis.getOrNull(retries)
+                if (delay == null || !PlayRetryPlan.temporary(e)) throw e
+                RequestScope.ensureActive()
                 try {
-                    Thread.sleep(delay)
+                    sleep(delay)
                 } catch (_: InterruptedException) {
                     Thread.currentThread().interrupt()
                     throw java.io.InterruptedIOException("请求已取消")
@@ -468,7 +458,7 @@ constructor(
         require(page in 1..100)
         // 榜单走收紧超时的专用客户端并重试一次瞬时失败；ttwid 由内存 Cookie 罐自动携带。
         val body =
-            text("$site/rank/${board.route}?page=$page", retryTransient = true, client = rankHttp)
+            text("$site/rank/${board.route}?page=$page", retryDelaysMillis = listOf(700L), client = rankHttp)
         return ComicRank.parse(body, page, board)
     }
 
@@ -530,7 +520,7 @@ constructor(
                 selection.request(cursor).toString().toByteArray(Charsets.UTF_8),
             )
         return FilteredDiscoveryParser.parse(
-            text(signed.url, signed, retryTransient = true),
+            text(signed.url, signed, retryDelaysMillis = listOf(700L)),
             cursor,
         )
     }
@@ -593,10 +583,12 @@ constructor(
     fun searchAll(keyword: String, page: Int = 1, type: ContentType? = null): CatalogPage {
         require(keyword.isNotBlank() && keyword.length <= 80 && page in 1..100)
         val raw =
-            text(
-                "$site/api/search/result?query=${Signer.encode(keyword)}&page=$page",
-                retryTransient = true,
-            )
+            RequestScope.withDeadline(System.nanoTime() + TimeUnit.SECONDS.toNanos(45)) {
+                text(
+                    "$site/api/search/result?query=${Signer.encode(keyword)}&page=$page",
+                    retryDelaysMillis = listOf(700L, 1500L),
+                )
+            }
         val section =
             try {
                 JSONObject(raw)
