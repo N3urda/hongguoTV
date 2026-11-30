@@ -66,6 +66,8 @@ class PlaybackQueueTest {
         var index = 0
         var position = 0L
         var playing = true
+        var state = Player.STATE_READY
+        var bufferedPosition = 0L
         var speed = 1f
         val player =
             Proxy.newProxyInstance(
@@ -82,12 +84,13 @@ class PlaybackQueueTest {
                     "getMediaItemCount" -> items.size
                     "getCurrentMediaItemIndex" -> index
                     "getCurrentPosition" -> position
+                    "getBufferedPosition" -> bufferedPosition
                     "getDuration" -> 90000L
-                    "getPlaybackState" -> Player.STATE_READY
+                    "getPlaybackState" -> state
                     "getPlaybackParameters" -> PlaybackParameters(speed)
                     "setPlaybackSpeed" -> { speed = args!![0] as Float; null }
-                    "getPlayWhenReady",
-                    "isPlaying" -> playing
+                    "getPlayWhenReady" -> playing
+                    "isPlaying" -> playing && state == Player.STATE_READY
                     "pause" -> { playing = false; null }
                     "play" -> { playing = true; null }
                     "setPlayWhenReady" -> { playing = args!![0] as Boolean; null }
@@ -336,7 +339,9 @@ class PlaybackQueueTest {
             fake.index = 1
             assertEquals(true, invoke(activity, "advanceQueuedEpisode", 90000L, true))
             assertEquals(android.view.View.GONE, (get(activity, "hud") as LinearLayout).visibility)
+            assertEquals(true, get(activity, "waitingForFirstFrame"))
             invoke(activity, "playbackFirstFrame")
+            assertEquals(false, get(activity, "waitingForFirstFrame"))
             assertEquals(android.view.View.GONE, (get(activity, "hud") as LinearLayout).visibility)
             activity.dispatchKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.KEYCODE_MENU))
             assertEquals(android.view.View.VISIBLE, (get(activity, "hud") as LinearLayout).visibility)
@@ -362,6 +367,72 @@ class PlaybackQueueTest {
         activity.dispatchKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, key, 0))
         repeat(repeats) { n -> activity.dispatchKeyEvent(KeyEvent(now, now + n + 1, KeyEvent.ACTION_DOWN, key, n + 1)) }
         activity.dispatchKeyEvent(KeyEvent(now, now + repeats + 1, KeyEvent.ACTION_UP, key, 0))
+    }
+
+    @Test
+    fun manualSwitchRestartsTheSelectedEpisodeWhenReadyProducesNoFrame() = fixture { activity, fake, library, _ ->
+        blockDuplicateMetadataRequests(activity)
+        library.autoNext = false
+        set(activity, "playerView", PlayerView(activity))
+        press(activity, KeyEvent.KEYCODE_DPAD_DOWN)
+        ShadowLooper.idleMainLooper(200, TimeUnit.MILLISECONDS)
+        (get(activity, "workJob") as Future<*>).get(5, TimeUnit.SECONDS)
+        ShadowLooper.idleMainLooper()
+        assertEquals("102", fake.items.single().mediaId)
+        assertEquals(true, get(activity, "waitingForFirstFrame"))
+
+        (get(activity, "tick") as Runnable).run()
+        ShadowLooper.idleMainLooper(19, TimeUnit.SECONDS)
+        assertFalse(fake.calls.contains("release"))
+        ShadowLooper.idleMainLooper(2, TimeUnit.SECONDS)
+
+        assertTrue("The stalled decoder must be retired", fake.calls.contains("release"))
+        assertEquals(1, get(activity, "episodeIndex"))
+        assertEquals(0L, get(activity, "startPosition"))
+    }
+
+    @Test
+    fun queuedAutoplayRetriesOnlyAfterBufferingStopsMakingProgress() = fixture { activity, fake, library, _ ->
+        blockDuplicateMetadataRequests(activity)
+        invoke(activity, "queuePreparedEpisode", "102:${library.maxQuality}")
+        fake.index = 1
+        fake.state = Player.STATE_BUFFERING
+        assertEquals(true, invoke(activity, "advanceQueuedEpisode", 90_000L, true))
+
+        (get(activity, "tick") as Runnable).run()
+        repeat(3) {
+            ShadowLooper.idleMainLooper(8, TimeUnit.SECONDS)
+            fake.bufferedPosition += 1000L
+        }
+        assertFalse(fake.calls.contains("release"))
+        invoke(activity, "requestPlayback", false)
+        ShadowLooper.idleMainLooper(25, TimeUnit.SECONDS)
+        assertFalse(fake.calls.contains("release"))
+        invoke(activity, "requestPlayback", true)
+        ShadowLooper.idleMainLooper(21, TimeUnit.SECONDS)
+
+        assertTrue("The stalled queued episode must get a fresh player", fake.calls.contains("release"))
+        assertEquals(1, get(activity, "episodeIndex"))
+    }
+
+    @Test
+    fun aSecondFirstFrameTimeoutShowsRecoveryControls() = fixture { activity, fake, library, _ ->
+        invoke(activity, "queuePreparedEpisode", "102:${library.maxQuality}")
+        fake.index = 1
+        assertEquals(true, invoke(activity, "advanceQueuedEpisode", 90_000L, true))
+        set(activity, "firstFrameRetried", true)
+        set(activity, "hud", LinearLayout(activity).apply { visibility = View.GONE })
+
+        (get(activity, "tick") as Runnable).run()
+        ShadowLooper.idleMainLooper(21, TimeUnit.SECONDS)
+
+        assertEquals(1, get(activity, "episodeIndex"))
+        assertTrue(get(activity, "playError") as Boolean)
+        assertFalse(fake.calls.contains("release"))
+        assertEquals(View.VISIBLE, (get(activity, "hud") as View).visibility)
+        assertTrue((get(activity, "playbackText") as TextView).text.contains("视频首帧超时"))
+        val actions = (get(activity, "controls") as LinearLayout).getChildAt(0) as LinearLayout
+        assertTrue((0 until actions.childCount).any { (actions.getChildAt(it) as TextView).text == "立即重试" })
     }
 
     @Test

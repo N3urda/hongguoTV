@@ -175,16 +175,25 @@ class LivePlaybackInstrumentation : Instrumentation() {
             awaitFrame(first, 0, 19_000)
             runOnMainSync {
                 (field("library").get(current) as Library).autoNext = true
-                check(player()!!.duration > 3000)
-                player()!!.seekTo(player()!!.duration - 1000)
+                val p = player()!!
+                check(p.duration > 3000)
+                p.seekTo((p.duration - 10_000).coerceAtLeast(0))
             }
             awaitFrame(first, 1)
+            for ((key, index) in listOf(KeyEvent.KEYCODE_DPAD_UP to 0, KeyEvent.KEYCODE_DPAD_DOWN to 1)) {
+                runOnMainSync {
+                    check(current.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, key)))
+                    check(current.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, key)))
+                }
+                awaitFrame(first, index, 1500)
+            }
+            sendStatus(0, Bundle().apply { putString("stream", "PASS: automatic next and remote previous/next each rendered and advanced\n") })
             val second = repo.detail(home.items[1].id)
             start(second, 0)
             start(second, 1)
             val later = repo.detail("7663491547907755033")
             for (index in listOf(53, 54, 69)) start(later, index)
-            result.putString("stream", "PASS: seven real episodes, rendered frames, seek, pause/resume and automatic next episode\n")
+            result.putString("stream", "PASS: seven real episodes, rendered frames, seek, pause/resume and episode switching\n")
             runOnMainSync { current.finish() }
             finish(Activity.RESULT_OK, result)
         } catch (error: Throwable) {
