@@ -31,6 +31,9 @@ import java.util.concurrent.TimeUnit
 import org.json.JSONObject
 import kotlin.math.roundToInt
 
+private const val PLAYBACK_PREPARATION_MILLIS = 20_000L
+private const val FIRST_FRAME_STALL_MILLIS = 20_000L
+
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 class MainActivity : Activity() {
     private val bg get() = TvStyle.background
@@ -348,6 +351,9 @@ class MainActivity : Activity() {
     private var retryPosition = 0L
     private var requestedAutoplay = true
     private var waitingForFirstFrame = false
+    private var firstFrameWaitSince: Long? = null
+    private var firstFrameBufferedPosition = 0L
+    private var firstFrameRetried = false
     private var hideAutoplayOverlay = false
     private var recoveryDisplayActive = false
     private var allowSlowRecovery = false
@@ -526,6 +532,7 @@ class MainActivity : Activity() {
                         lastPlaybackDiagnosticAt = now
                     }
                     player?.let { p ->
+                        if (recoverStalledFirstFrame(p, now)) return@let
                         val frames = p.videoDecoderCounters?.renderedOutputBufferCount
                         if (stallGuard.offer(
                             episodeId = detail?.episodes?.getOrNull(episodeIndex).orEmpty(),
@@ -541,7 +548,7 @@ class MainActivity : Activity() {
                             ))
                         }
                     }
-                    if (player?.isPlaying == true && now - lastSaved > 5000) {
+                    if (!waitingForFirstFrame && player?.isPlaying == true && now - lastSaved > 5000) {
                         saveProgress()
                         lastSaved = now
                     }
@@ -3048,7 +3055,7 @@ class MainActivity : Activity() {
             recovery.reset()
             allowSlowRecovery = false
             waitForEmptyPlaybackModels = false
-            playbackPreparationUntil = android.os.SystemClock.elapsedRealtime() + 20_000
+            playbackPreparationUntil = android.os.SystemClock.elapsedRealtime() + PLAYBACK_PREPARATION_MILLIS
             autoRecoveredPlay = false
         }
         autoRecovery = false
@@ -3061,7 +3068,7 @@ class MainActivity : Activity() {
         group = episodeIndex / 20
         panel = false
         playError = false
-        waitingForFirstFrame = true
+        waitForEpisodeFrame(resetRetry = !recovering)
         hideAutoplayOverlay = (automaticNext || keepOverlayHidden) && !keepRecoveryStatus
         recoveryDisplayActive = keepRecoveryStatus
         relayAttempted = false
@@ -3199,7 +3206,7 @@ class MainActivity : Activity() {
         var usedPending = false
         work(
             {
-                val remaining = if (slowRecoveryAllowed) 20_000L else
+                val remaining = if (slowRecoveryAllowed) PLAYBACK_PREPARATION_MILLIS else
                     playbackPreparationUntil - android.os.SystemClock.elapsedRealtime()
                 if (remaining <= 0) throw java.net.SocketTimeoutException("播放准备超时")
                 RequestScope.withDeadline(System.nanoTime() + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(remaining)) {
@@ -3445,6 +3452,7 @@ class MainActivity : Activity() {
         if (
             !foreground ||
                 !p.isPlaying ||
+                waitingForFirstFrame ||
                 !library.autoNext ||
                 playError ||
                 sleepStopped ||
@@ -3639,9 +3647,11 @@ class MainActivity : Activity() {
         autoDowngrades = 0
         pendingSeek = null
         startPosition = 0
+        waitForEpisodeFrame(resetRetry = true)
         playbackReady = p.playbackState == Player.STATE_READY
         episodeDuration = p.duration.coerceAtLeast(0)
         readySince = android.os.SystemClock.elapsedRealtime()
+        playbackPreparationUntil = readySince + PLAYBACK_PREPARATION_MILLIS
         prefetchAttempts = 0
         prefetchAttemptAt = 0
         cancelRecovery()
@@ -4232,7 +4242,7 @@ class MainActivity : Activity() {
     private fun playerFailure(problem: Throwable) {
         // 已稳定出画面后的新故障开启新的快速恢复窗口，不能沿用几分钟前的启动截止时间。
         if (!waitingForFirstFrame && !playError) {
-            playbackPreparationUntil = android.os.SystemClock.elapsedRealtime() + 20_000
+            playbackPreparationUntil = android.os.SystemClock.elapsedRealtime() + PLAYBACK_PREPARATION_MILLIS
             allowSlowRecovery = false
             recovery.reset()
         }
@@ -4376,9 +4386,52 @@ class MainActivity : Activity() {
         updateClock()
     }
 
+    private fun waitForEpisodeFrame(resetRetry: Boolean) {
+        waitingForFirstFrame = true
+        firstFrameWaitSince = null
+        if (resetRetry) firstFrameRetried = false
+    }
+
+    private fun recoverStalledFirstFrame(p: ExoPlayer, now: Long): Boolean {
+        val state = p.playbackState
+        if (!waitingForFirstFrame || playError || video == null || relaySessionId != null ||
+            !p.playWhenReady || p.playbackSuppressionReason != Player.PLAYBACK_SUPPRESSION_REASON_NONE ||
+            episodePanel != null || playerModalOpen() || pendingSeek != null || pendingEpisodeTarget != null ||
+            p.currentMediaItem?.mediaId != detail?.episodes?.getOrNull(episodeIndex) ||
+            (state != Player.STATE_BUFFERING && state != Player.STATE_READY)
+        ) {
+            firstFrameWaitSince = null
+            return false
+        }
+        val buffered = p.bufferedPosition
+        val since = firstFrameWaitSince
+        if (since == null || (state == Player.STATE_BUFFERING && buffered > firstFrameBufferedPosition)) {
+            firstFrameWaitSince = now
+            firstFrameBufferedPosition = buffered
+            return false
+        }
+        if (now - since < FIRST_FRAME_STALL_MILLIS) return false
+
+        // A reused renderer can retain the previous frame even when Media3 reports READY.
+        // Retry the same episode once with a fresh decoder and the original start position.
+        val failure = "视频首帧超时"
+        playbackReady = false
+        if (firstFrameRetried) {
+            playerFailure(PlaybackException(failure, null, PlaybackException.ERROR_CODE_TIMEOUT))
+        } else {
+            firstFrameRetried = true
+            lastPlaybackFailure = failure
+            playbackPreparationUntil = now + PLAYBACK_PREPARATION_MILLIS
+            android.util.Log.w("HGPlayback", "Restarting episode=${episodeIndex + 1} after first-frame stall state=$state")
+            playEpisode(episodeIndex, startPosition, recovering = true, recreateView = true)
+        }
+        return true
+    }
+
     // 只有真正输出首帧才清除恢复原因，READY 不代表屏幕已经出画面。
     private fun playbackFirstFrame() {
         waitingForFirstFrame = false
+        firstFrameWaitSince = null
         recoveryDisplayActive = false
         allowSlowRecovery = false
         waitForEmptyPlaybackModels = false
@@ -5346,6 +5399,7 @@ class MainActivity : Activity() {
         playerBackDownTime = null
         gradualPreloader?.pause()
         stallGuard.suspendObservation()
+        firstFrameWaitSince = null
         cancelNextSeason()
         searchSuggestions?.cancel()
         social.foreground(false)
