@@ -36,6 +36,7 @@ import kotlin.math.roundToInt
 
 private const val PLAYBACK_PREPARATION_MILLIS = 20_000L
 private const val FIRST_FRAME_STALL_MILLIS = 20_000L
+private const val FIRST_FRAME_PROGRESS_WINDOW_MILLIS = 3_000L
 
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 class MainActivity : Activity() {
@@ -357,7 +358,13 @@ class MainActivity : Activity() {
     private var firstFrameWaitSince: Long? = null
     private var firstFrameBufferedPosition = 0L
     private var firstFrameRetried = false
-    private data class FirstFrameProgress(val counters: DecoderCounters, val frames: Int, val positionMs: Long)
+    private data class FirstFrameProgress(
+        val counters: DecoderCounters?,
+        val frames: Int,
+        val videoFrameSequence: Long,
+        val positionMs: Long,
+        val sampledAt: Long,
+    )
     private var firstFrameProgress: FirstFrameProgress? = null
     private var hideAutoplayOverlay = false
     private var recoveryDisplayActive = false
@@ -548,11 +555,13 @@ class MainActivity : Activity() {
                     }
                     player?.let { p ->
                         val counters = p.videoDecoderCounters?.also { it.ensureUpdated() }
-                        if (recoverStalledFirstFrame(p, now, counters)) return@let
+                        val videoFrameSequence = playerDiagnostics?.videoFrameSequence ?: 0L
+                        if (recoverStalledFirstFrame(p, now, counters, videoFrameSequence)) return@let
                         if (stallGuard.offer(
                             episodeId = detail?.episodes?.getOrNull(episodeIndex).orEmpty(),
                             now = now,
                             frames = counters?.renderedOutputBufferCount,
+                            videoFrameSequence = videoFrameSequence,
                             eligible = playbackReady && !waitingForFirstFrame && !playError &&
                                 pendingSeek == null && p.isPlaying && root.hasWindowFocus() &&
                                 p.playbackState == Player.STATE_READY && p.totalBufferedDuration >= 5000,
@@ -3899,6 +3908,7 @@ class MainActivity : Activity() {
                     )
                     it.setHandleAudioBecomingNoisy(true)
                     it.addAnalyticsListener(diagnostics)
+                    it.setVideoFrameMetadataListener(diagnostics)
                     it.addAnalyticsListener(playbackDriftListener(it))
                     val p = it
                     it.addAnalyticsListener(PlaybackAudioRecovery(p) {
@@ -4495,7 +4505,12 @@ class MainActivity : Activity() {
         firstFrameProgress = null
     }
 
-    private fun recoverStalledFirstFrame(p: ExoPlayer, now: Long, counters: DecoderCounters?): Boolean {
+    private fun recoverStalledFirstFrame(
+        p: ExoPlayer,
+        now: Long,
+        counters: DecoderCounters?,
+        videoFrameSequence: Long,
+    ): Boolean {
         val state = p.playbackState
         if (!waitingForFirstFrame || playError || video == null || relaySessionId != null ||
             !p.playWhenReady || p.playbackSuppressionReason != Player.PLAYBACK_SUPPRESSION_REASON_NONE ||
@@ -4506,17 +4521,23 @@ class MainActivity : Activity() {
             resetFirstFrameObservation()
             return false
         }
-        // A renderer can keep delivering video when its first-frame callback is missed.
-        // Compare samples from the same counters object to ignore a replacement decoder's reset.
+        // Keep a short baseline because the playhead and the renderer can advance on different ticks.
         val previous = firstFrameProgress
-        val current = counters?.let { FirstFrameProgress(it, it.renderedOutputBufferCount, p.currentPosition) }
-        firstFrameProgress = current
-        if (current != null && previous != null && current.counters === previous.counters &&
-            current.frames > previous.frames && current.positionMs > previous.positionMs
+        val current = FirstFrameProgress(
+            counters, counters?.renderedOutputBufferCount ?: 0, videoFrameSequence, p.currentPosition, now,
+        )
+        if (previous == null || current.positionMs < previous.positionMs ||
+            now - previous.sampledAt > FIRST_FRAME_PROGRESS_WINDOW_MILLIS
         ) {
-            android.util.Log.i("HGPlayback", "Video progress confirmed without first-frame callback episode=${episodeIndex + 1}")
-            playbackFirstFrame()
-            return false
+            firstFrameProgress = current
+        } else {
+            val countersAdvanced = counters != null && counters === previous.counters && current.frames > previous.frames
+            val videoFramesAdvanced = current.videoFrameSequence - previous.videoFrameSequence >= 2
+            if (current.positionMs > previous.positionMs && (countersAdvanced || videoFramesAdvanced)) {
+                android.util.Log.i("HGPlayback", "Video progress confirmed without first-frame callback episode=${episodeIndex + 1}")
+                playbackFirstFrame()
+                return false
+            }
         }
         val buffered = p.bufferedPosition
         val since = firstFrameWaitSince

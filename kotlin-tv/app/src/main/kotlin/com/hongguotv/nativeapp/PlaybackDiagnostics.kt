@@ -3,13 +3,16 @@ package com.hongguotv.nativeapp
 
 import android.content.Context
 import android.media.AudioManager
+import android.media.MediaFormat
 import android.os.Build
 import android.util.Log
+import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.MimeTypes
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime
+import androidx.media3.exoplayer.video.VideoFrameMetadataListener
 
 internal fun systemMediaVolumeInfo(context: Context): String = try {
     val manager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
@@ -47,7 +50,23 @@ internal fun playbackVideoInfo(quality: String, format: Format?, decoder: Active
 
 /** Event timestamps and media positions allow correlation with the periodic decoder counters. */
 @androidx.media3.common.util.UnstableApi
-internal class PlaybackDiagnostics(private val screen: String) : AnalyticsListener {
+internal class PlaybackDiagnostics(private val screen: String) : AnalyticsListener, VideoFrameMetadataListener {
+    // The playback thread writes this sequence and the Activity samples it on the main thread.
+    @Volatile var videoFrameSequence = 0L
+        private set
+    private var lastFramePresentationTimeUs = C.TIME_UNSET
+
+    override fun onVideoFrameAboutToBeRendered(
+        presentationTimeUs: Long,
+        releaseTimeNs: Long,
+        format: Format,
+        mediaFormat: MediaFormat?,
+    ) {
+        if (presentationTimeUs == lastFramePresentationTimeUs) return
+        lastFramePresentationTimeUs = presentationTimeUs
+        videoFrameSequence++
+    }
+
     @Volatile var lastAudioDecoder: String? = null
         private set
     @Volatile var audioTrackConfig: AudioSink.AudioTrackConfig? = null
