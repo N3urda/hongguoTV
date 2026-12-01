@@ -132,6 +132,7 @@ class TvTools(private val activity: Activity) {
         covers: List<String> = emptyList(),
         loadCover: (ImageView, String) -> Unit = { _, _ -> },
         onBack: (() -> Unit)? = null,
+        focusInTouchMode: Boolean = true,
         onExtra: () -> Unit = {},
     ) {
         require(labels.isNotEmpty())
@@ -160,7 +161,7 @@ class TvTools(private val activity: Activity) {
                 tag = "choice-${choices.size}"
                 gravity = Gravity.CENTER_VERTICAL
                 isFocusable = true
-                isFocusableInTouchMode = true
+                isFocusableInTouchMode = focusInTouchMode
                 isClickable = true
                 minimumHeight = dp(48)
                 setPadding(dp(14), dp(10), dp(14), dp(10))
