@@ -107,6 +107,22 @@ object RelatedWorks {
         return candidate.takeIf { taggedSeason(currentAsSeen) == number }
     }
 
+    /**
+     * 整部看完后的「下一部」：沿用 [ordered] 的顺序（同系列后续季在前，其次标题相近的
+     * 相关剧），取第一部可播、非待上线、非自身以外的作品。找不到时返回 null，
+     * 由界面提示用户手动选择，绝不猜剧。
+     */
+    fun nextSeries(current: Series, rows: List<RelatedWork>): RelatedWork? {
+        val currentStem = stem(current.title)
+        val currentSeason = marker(current.title)?.second ?: 1
+        return ordered(current, rows).firstOrNull { row ->
+            val tagged = taggedSeason(row)
+            val season = tagged ?: row.seasonIndex.takeIf { it > 0 } ?: marker(row.series.title)?.second ?: 1
+            !row.upcoming && row.series.id != current.id &&
+                ((tagged == null && stem(row.series.title) != currentStem) || season > currentSeason)
+        }
+    }
+
     fun parse(raw: String, currentId: String): List<RelatedWork> {
         val root = JSONObject(raw)
         if (root.optInt("code", -1) != 0) throw IOException("相关作品接口暂不可用")

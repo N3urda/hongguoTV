@@ -122,6 +122,11 @@ class TvUsabilityTest {
             assertFalse(labels.contains("本机历史"))
             assertFalse(labels.any { it.contains("Failed requirement") || it.contains("正在加载…") })
             assertEquals(listOf("123"), (get(activity, "catalog") as List<*>).filterIsInstance<Series>().map { it.id })
+            val reservationTab = texts(root).single { it.text == "预约" && it.isFocusable }
+            for (action in listOf("管理本机记录", "登录红果", "账号管理")) {
+                val button = texts(root).single { it.text == action && it.isFocusable }
+                assertEquals(action, reservationTab.id, button.nextFocusUpId)
+            }
         } finally {
             controller.destroy()
         }

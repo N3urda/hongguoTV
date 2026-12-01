@@ -60,6 +60,18 @@ class RelatedWorksTest {
     }
 
     @Test
+    fun nextSeriesSkipsPreviouslyReleasedSeasonsAndUnavailableWorks() {
+        val current = Series("3", "冒险第三季")
+        val previous = RelatedWork(Series("1", "冒险"), "第1季", false, 1)
+        val renamed = RelatedWork(Series("2", "冒险外传"), "第2季", false, 2, "第2季")
+        val next = RelatedWork(Series("4", "冒险第四季"), "第4季", false, 4)
+        val related = RelatedWork(Series("5", "全新故事"), "同IP", false)
+        assertEquals(next, RelatedWorks.nextSeries(current, listOf(related, next, renamed, previous)))
+        assertEquals(related, RelatedWorks.nextSeries(current, listOf(previous, renamed, related, next.copy(upcoming = true))))
+        assertNull(RelatedWorks.nextSeries(current, listOf(previous, renamed)))
+    }
+
+    @Test
     fun keepsMoreThanThirtySeasonsAndSortsNumericSeasonOrder() {
         val rows = (40 downTo 1).joinToString(",") {
             """{"series_id":"${1000 + it}","title":"长剧第${it}季","content_type":1004,"episode_cnt":10,"season_index":$it}"""

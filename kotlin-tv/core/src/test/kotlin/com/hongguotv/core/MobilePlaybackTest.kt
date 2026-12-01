@@ -247,7 +247,92 @@ class MobilePlaybackTest {
         assertEquals("mobile-model=200/0B", (primary.suppressed.single() as PlaybackDiagnosticException).detail)
         val tab = error.suppressed.filterIsInstance<PlaybackDiagnosticException>().single()
         assertTrue(tab.detail.startsWith("video-tab ") && tab.detail.endsWith("=timeout"))
+        assertEquals(listOf("POST", "GET", "GET"), requests.map { it.method })
+    }
+
+    @Test fun tabDeadlineUsesAnAlternateWithinTheSamePlaybackDeadline() {
+        val requests = mutableListOf<Request>()
+        val deadlines = mutableListOf<Pair<Long, Long>>()
+        val repository = repositoryWithModels("", requests = requests,
+            tabFailure = java.io.InterruptedIOException("deadline reached"), alternateTab = model(),
+            deadlines = deadlines)
+        val end = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(7)
+
+        val rendition = RequestScope.withDeadline(end) {
+            repository.streamLadderWithCompatibility("123").renditions.single()
+        }
+
+        assertEquals("https://example.org/video", rendition.url)
+        assertEquals(listOf("POST", "GET", "GET"), requests.map { it.method })
+        assertEquals(PlayRetryPlan.hosts.take(2), requests.drop(1).map { it.url.host })
+        assertEquals(listOf("123", "123"), requests.drop(1).map { it.url.queryParameter("video_id") })
+        for (parameter in listOf("iid", "device_id", "cdid")) {
+            assertEquals(1, requests.map { it.url.queryParameter(parameter) }.distinct().size)
+        }
+        assertEquals(listOf(end), deadlines.map { it.first }.distinct())
+        assertTrue(deadlines[1].second in 1L until java.util.concurrent.TimeUnit.SECONDS.toNanos(6))
+    }
+
+    @Test fun fixedRouteDoesNotSwitchHostsAfterATabTimeout() {
+        val requests = mutableListOf<Request>()
+        val timeout = java.io.InterruptedIOException("deadline reached")
+        val session = PlaybackDeviceSession { DeviceRegister.Registered("123456", "654321") }
+        val repository = repositoryWithModels("", requests = requests, session = session,
+            tabFailure = timeout, alternateTab = model())
+        val previous = PlaybackRoutePreference.pinned
+        try {
+            PlaybackRoutePreference.pinned = PlaybackRouteTag.LF
+            assertSame(timeout, assertThrows(java.io.InterruptedIOException::class.java) {
+                repository.streamLadderWithCompatibility("123")
+            })
+            assertEquals(listOf("POST", "GET"), requests.map { it.method })
+            assertEquals(listOf(PlayRetryPlan.host(2), PlayRetryPlan.host(2)), requests.map { it.url.host })
+            assertEquals(false, session.routeHealthy(PlaybackRouteTag.LF))
+            assertNull(session.routeHealthy(PlaybackRouteTag.HL))
+        } finally {
+            PlaybackRoutePreference.pinned = previous
+        }
+    }
+
+    @Test fun emptyAlternateAfterATabTimeoutDoesNotMakeAllModelsEmpty() {
+        val requests = mutableListOf<Request>()
+        val timeout = java.io.InterruptedIOException("deadline reached")
+        val repository = repositoryWithModels("", requests = requests, tabFailure = timeout, alternateTab = "")
+
+        val error = assertThrows(java.io.InterruptedIOException::class.java) {
+            repository.streamLadderWithCompatibility("123")
+        }
+
+        assertSame(timeout, error)
+        val emptyResponses = error.suppressed.filterIsInstance<EmptyPlaybackResponseException>()
+        assertEquals(2, emptyResponses.size)
+        assertTrue(emptyResponses.none { it.allPlaybackModelsEmpty })
+        assertEquals(listOf("POST", "GET", "GET"), requests.map { it.method })
+    }
+
+    @Test fun tabDenialDoesNotTryAnAlternateHost() {
+        val requests = mutableListOf<Request>()
+        val repository = repositoryWithModels("", requests = requests,
+            tabFailure = ContentHttpException(403), alternateTab = model())
+
+        assertThrows(PlaybackSourceException::class.java) {
+            repository.streamLadderWithCompatibility("123")
+        }
+
         assertEquals(listOf("POST", "GET"), requests.map { it.method })
+    }
+
+    @Test fun explicitAlternateRejectionSurfacesAfterATabTimeout() {
+        val requests = mutableListOf<Request>()
+        val repository = repositoryWithModels("", requests = requests,
+            tabFailure = java.io.InterruptedIOException("deadline reached"),
+            alternateTab = """{"code":110001}""")
+
+        assertThrows(PlaybackSourceException::class.java) {
+            repository.streamLadderWithCompatibility("123")
+        }
+
+        assertEquals(listOf("POST", "GET", "GET"), requests.map { it.method })
     }
 
     @Test fun tabFallbackDoesNotSelectAnotherEpisode() {
@@ -327,12 +412,18 @@ class MobilePlaybackTest {
         clock: () -> Long = System::currentTimeMillis,
         tabFailure: IOException? = null,
         alternateMobile: String? = null,
+        alternateTab: String? = null,
+        deadlines: MutableList<Pair<Long, Long>>? = null,
     ): ContentRepository {
         val client = OkHttpClient.Builder().addInterceptor { chain ->
             val request = chain.request()
             requests += request
-            if (request.method == "GET" && tabFailure != null) throw tabFailure
+            val timeout = chain.call().timeout()
+            deadlines?.add(timeout.deadlineNanoTime() to timeout.timeoutNanos())
+            val alternate = request.method == "GET" && request.url.host == PlayRetryPlan.host(1)
+            if (request.method == "GET" && tabFailure != null && (!alternate || alternateTab == null)) throw tabFailure
             val body = when {
+                alternate && alternateTab != null -> alternateTab
                 request.method == "GET" -> tab
                 request.url.host == "api5-normal-sinfonlineb.fqnovel.com" ->
                     checkNotNull(alternateMobile) { "Unexpected alternate mobile model request" }
