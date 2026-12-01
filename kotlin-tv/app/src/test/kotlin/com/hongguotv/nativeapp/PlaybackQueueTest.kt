@@ -14,9 +14,13 @@ import java.lang.reflect.Proxy
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Future
+import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -87,6 +91,7 @@ class PlaybackQueueTest {
                     "getCurrentMediaItemIndex" -> index
                     "getCurrentPosition" -> position
                     "getBufferedPosition" -> bufferedPosition
+                    "getTotalBufferedDuration" -> (bufferedPosition - position).coerceAtLeast(0L)
                     "getVideoDecoderCounters" -> videoCounters
                     "getDuration" -> 90000L
                     "getPlaybackState" -> state
@@ -184,6 +189,43 @@ class PlaybackQueueTest {
             set(activity, "foreground", false)
             controller.destroy()
         }
+    }
+
+    @Test
+    fun relatedSeriesLookupWaitsForVideoAndDoesNotReplaceForegroundWork() = fixture { activity, fake, library, _ ->
+        val requests = AtomicInteger()
+        val job = FutureTask { Unit }
+        val http = OkHttpClient.Builder().addInterceptor { chain ->
+            requests.incrementAndGet()
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
+                .code(200).message("OK").body("""{"code":0,"data":[]}""".toResponseBody()).build()
+        }.build()
+        set(activity, "workJob", job)
+        set(activity, "repository", ContentRepository(http))
+        fake.bufferedPosition = 15_000
+        invoke(activity, "maybePrepareSeries")
+        assertNull(get(activity, "nextSeriesScope"))
+        library.seriesAutoplay = true
+        set(activity, "waitingForFirstFrame", true)
+        invoke(activity, "maybePrepareSeries")
+        assertNull(get(activity, "nextSeriesScope"))
+        assertEquals(0, requests.get())
+
+        set(activity, "waitingForFirstFrame", false)
+        invoke(activity, "maybePrepareSeries")
+        assertSame(job, get(activity, "workJob"))
+        assertFalse(job.isCancelled)
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+        while (get(activity, "nextSeriesScope") != null && System.nanoTime() < deadline) {
+            Thread.sleep(10)
+            ShadowLooper.idleMainLooper()
+        }
+
+        assertEquals(true, get(activity, "nextSeriesResolved"))
+        assertNull(get(activity, "nextSeriesCandidate"))
+        invoke(activity, "maybePrepareSeries")
+        assertNull(get(activity, "nextSeriesScope"))
+        assertEquals(1, requests.get())
     }
 
     @Test

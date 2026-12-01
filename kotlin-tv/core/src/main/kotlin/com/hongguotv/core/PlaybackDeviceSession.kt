@@ -109,6 +109,10 @@ class PlaybackDeviceSession(
     @Synchronized
     internal fun existing(): Profile? = ready
 
+    /** 未观测到结果的线路返回 null。 */
+    fun routeHealthy(tag: PlaybackRouteTag): Boolean? =
+        ready?.routes?.healthy(tag, System.currentTimeMillis())
+
     @Synchronized
     internal fun takeModel(id: String, owner: Any, now: Long) = ready?.takeModel(id, owner, now)
 

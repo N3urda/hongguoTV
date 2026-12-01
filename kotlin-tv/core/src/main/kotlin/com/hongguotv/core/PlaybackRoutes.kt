@@ -9,22 +9,30 @@ internal class PlaybackRoutes {
         PlayRetryPlan.hosts.map { Route(false, it) }
     private val health = routes.associateWith { Health() }
 
-    @Synchronized
-    fun plan(now: Long, speculative: Boolean): List<Route> {
-        val available = routes.filter { health.getValue(it).blockedUntil <= now }
-            .sortedByDescending { health.getValue(it).success }
-        if (available.isNotEmpty()) {
-            if (speculative) return available.take(1)
-            // 单集接口不适用于部分内容时，仍保留一次最早冷却的批量接口探测，避免只剩单集接口可选。
-            return if (available.none { !it.single }) available + listOf(routes.filter { !it.single }.minBy { health.getValue(it).blockedUntil })
-                else available
-        }
-        // 后台不探测冷却路径；前台只探测最早可恢复的一条，不再逐个撞已知空响应。
-        return if (speculative) emptyList() else listOf(routes.filter { !it.single }.minBy { health.getValue(it).blockedUntil })
+    // 固定线路时只保留该线路对应的路径（单集快速路径 host(0) 属于线路 B）；未登记的域名回退全部。
+    private fun activeRoutes(): List<Route> {
+        val pinned = PlaybackRoutePreference.host() ?: return routes
+        val matches = routes.filter { it.host == pinned }
+        return if (matches.isEmpty()) routes else matches
     }
 
     @Synchronized
-    fun exhausted(now: Long) = routes.all { health.getValue(it).let { h -> h.empty && h.blockedUntil > now } }
+    fun plan(now: Long, speculative: Boolean): List<Route> {
+        val active = activeRoutes()
+        val batchProbe = active.filterNot { it.single }.minByOrNull { health.getValue(it).blockedUntil }
+        val available = active.filter { health.getValue(it).blockedUntil <= now }
+            .sortedByDescending { health.getValue(it).success }
+        if (available.isNotEmpty()) {
+            if (speculative) return available.take(1)
+            // 单集接口不适用于部分内容时，仍保留一次同线路的批量接口探测。
+            return if (available.all { it.single } && batchProbe != null) available + batchProbe else available
+        }
+        // 后台不探测冷却路径；前台只探测最早可恢复的一条，不再逐个撞已知空响应。
+        return if (speculative) emptyList() else listOfNotNull(batchProbe)
+    }
+
+    @Synchronized
+    fun exhausted(now: Long) = activeRoutes().all { health.getValue(it).let { h -> h.empty && h.blockedUntil > now } }
 
     @Synchronized
     fun success(route: Route, now: Long) {
@@ -36,6 +44,17 @@ internal class PlaybackRoutes {
         health.getValue(route).apply {
             blockedUntil = now + if (empty) 30_000 else 5_000
             this.empty = empty
+        }
+    }
+
+    @Synchronized
+    fun healthy(tag: PlaybackRouteTag, now: Long): Boolean? {
+        val host = PlaybackRouteTag.resolve(tag) ?: return null
+        val state = health[Route(single = false, host)] ?: return null
+        return when {
+            state.blockedUntil > now -> false
+            state.success != Long.MIN_VALUE -> true
+            else -> null
         }
     }
 }

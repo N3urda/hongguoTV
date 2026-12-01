@@ -312,7 +312,7 @@ constructor(
         val query = Signer.encode(profile.toSortedMap())
         val payload = """{"biz_param":{"need_all_video_definition":true,"video_platform":3},"content_type":1,"video_id":"$id"}""".toByteArray()
         val request = Request.Builder()
-            .url("https://${PlayRetryPlan.host(0)}/novel/player/video_model/v1/?$query")
+            .url("https://${PlaybackRoutePreference.host() ?: PlayRetryPlan.host(0)}/novel/player/video_model/v1/?$query")
             .header("User-Agent", VendorConstants.VIDEO_UA.replace("/71332", "/73532"))
             .header("Accept", "application/json").header("Sdk-Version", "2").header("X-XS-From-Web", "0")
             .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
@@ -889,7 +889,7 @@ constructor(
         transport: OkHttpClient = http,
         strict: Boolean = false,
         mobileV5: Boolean = false,
-        host: String = PlayRetryPlan.host(0),
+        host: String = PlaybackRoutePreference.host() ?: PlayRetryPlan.host(0),
     ): JSONObject? {
         val extra = mapOf(
             "video_id" to id, "video_id_type" to "0", "device_level" to "1",
@@ -992,11 +992,21 @@ constructor(
         RequestScope.withDeadline(System.nanoTime() + TimeUnit.SECONDS.toNanos(if (speculative) 2 else 8)) {
             val profile = if (speculative) playbackSession.existing()
                 ?: throw IOException("播放设备尚未就绪") else playbackSession.profile(http)
-            fun read(identity: PlaybackDeviceSession.Profile): StreamLadder =
-                mobileStreamLadder(id, identity, speculative, acceptable, onPrimaryEmpty).also {
+            val pinnedHost = PlaybackRoutePreference.host()
+            val pinnedRoute = pinnedHost?.let { PlaybackRoutes.Route(single = false, host = it) }
+            fun read(identity: PlaybackDeviceSession.Profile): StreamLadder = try {
+                mobileStreamLadder(id, identity, speculative, acceptable, onPrimaryEmpty, pinnedHost).also {
                     RequestScope.ensureActive()
+                    if (!speculative && pinnedRoute != null) identity.routes.success(pinnedRoute, clock())
                     identity.recordPlayableModel()
                 }
+            } catch (failure: IOException) {
+                RequestScope.ensureActive()
+                if (!speculative && pinnedRoute != null && (PlayRetryPlan.temporary(failure) || modelTimedOut(failure))) {
+                    identity.routes.failed(pinnedRoute, clock(), failure is EmptyPlaybackResponseException)
+                }
+                throw failure
+            }
             try {
                 read(profile)
             } catch (empty: EmptyPlaybackResponseException) {
@@ -1016,9 +1026,11 @@ constructor(
         speculative: Boolean,
         acceptable: (Rendition) -> Boolean,
         onPrimaryEmpty: (() -> Unit)?,
+        pinnedHost: String?,
     ): StreamLadder {
         return try {
-            MobilePlayback.ladder(id, profile.values, http, MobilePlayback.signer, clock(), acceptable = acceptable)
+            MobilePlayback.ladder(id, profile.values, http, MobilePlayback.signer, clock(),
+                host = pinnedHost, acceptable = acceptable)
                 .also { profile.recordPlayablePrimaryModel() }
         } catch (empty: EmptyPlaybackResponseException) {
             profile.recordEmptyPrimaryModel(clock())
@@ -1028,7 +1040,7 @@ constructor(
             val transport = http.newBuilder().cookieJar(CookieJar.NO_COOKIES).build()
             val trace = PlaybackRequestTrace()
             val (entry, tabHost) = try {
-                mobileVideoTabModel(id, profile, trace, transport)
+                mobileVideoTabModel(id, profile, trace, transport, pinnedHost)
             } catch (_: EmptyPlaybackResponseException) {
                 throw EmptyPlaybackResponseException(empty.detail, allPlaybackModelsEmpty = true).apply {
                     addSuppressed(empty)
@@ -1075,7 +1087,11 @@ constructor(
         profile: PlaybackDeviceSession.Profile,
         trace: PlaybackRequestTrace,
         transport: OkHttpClient,
+        pinnedHost: String?,
     ): Pair<JSONObject?, String> {
+        if (pinnedHost != null) {
+            return tabVideoModel(id, profile, trace, transport, strict = true, mobileV5 = true, host = pinnedHost) to pinnedHost
+        }
         val deadline = RequestScope.deadlineAtMost(Long.MAX_VALUE)
         val remaining = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime())
         // Reserve part of the existing model deadline if the first tab host stalls.
@@ -1089,9 +1105,7 @@ constructor(
             return tabVideoModel(id, profile, trace, firstTransport, strict = true, mobileV5 = true, host = firstHost) to firstHost
         } catch (first: IOException) {
             RequestScope.ensureActive()
-            val timedOut = first is SocketTimeoutException ||
-                first is InterruptedIOException && first.message in setOf("timeout", "deadline reached")
-            if (!timedOut || System.nanoTime() >= deadline) throw first
+            if (!modelTimedOut(first) || System.nanoTime() >= deadline) throw first
             val alternateHost = PlayRetryPlan.host(1)
             val model = try {
                 tabVideoModel(id, profile, trace, transport, strict = true, mobileV5 = true, host = alternateHost)
@@ -1110,6 +1124,10 @@ constructor(
             return (model ?: throw first) to alternateHost
         }
     }
+
+    private fun modelTimedOut(problem: IOException) =
+        problem is SocketTimeoutException ||
+            problem is InterruptedIOException && problem.message in setOf("timeout", "deadline reached")
 
     /** Retained legacy transport for compatibility regression coverage. */
     internal fun legacyStreamLadderWithCompatibility(id: String, metadataAhead: List<String> = emptyList(), speculative: Boolean = false): StreamLadder {

@@ -27,6 +27,23 @@ class PlaybackRoutesTest {
         assertEquals(1, PlaybackRoutes().plan(1001, true).size)
     }
 
+    @Test fun pinnedBRetainsItsSingleAndBatchPathsDuringBatchCooldown() {
+        val old = PlaybackRoutePreference.pinned
+        try {
+            PlaybackRoutePreference.pinned = PlaybackRouteTag.B
+            val routes = PlaybackRoutes()
+            val (single, batch) = routes.plan(1000, false)
+            routes.failed(batch, 1000, empty = true)
+            assertEquals(listOf(single, batch), routes.plan(1001, false))
+            assertEquals(listOf(single), routes.plan(1001, true))
+
+            PlaybackRoutePreference.pinned = PlaybackRouteTag.HL
+            assertEquals(listOf(PlaybackRoutes.Route(false, PlayRetryPlan.host(1))), routes.plan(1001, false))
+        } finally {
+            PlaybackRoutePreference.pinned = old
+        }
+    }
+
     @Test fun timeoutsDoNotMeanEveryPathWasEmptyAndFreshSessionHasNoOldCooldown() {
         val routes = PlaybackRoutes()
         val initial = routes.plan(1000, false)

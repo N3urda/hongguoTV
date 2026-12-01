@@ -273,6 +273,27 @@ class MobilePlaybackTest {
         assertTrue(deadlines[1].second in 1L until java.util.concurrent.TimeUnit.SECONDS.toNanos(6))
     }
 
+    @Test fun fixedRouteDoesNotSwitchHostsAfterATabTimeout() {
+        val requests = mutableListOf<Request>()
+        val timeout = java.io.InterruptedIOException("deadline reached")
+        val session = PlaybackDeviceSession { DeviceRegister.Registered("123456", "654321") }
+        val repository = repositoryWithModels("", requests = requests, session = session,
+            tabFailure = timeout, alternateTab = model())
+        val previous = PlaybackRoutePreference.pinned
+        try {
+            PlaybackRoutePreference.pinned = PlaybackRouteTag.LF
+            assertSame(timeout, assertThrows(java.io.InterruptedIOException::class.java) {
+                repository.streamLadderWithCompatibility("123")
+            })
+            assertEquals(listOf("POST", "GET"), requests.map { it.method })
+            assertEquals(listOf(PlayRetryPlan.host(2), PlayRetryPlan.host(2)), requests.map { it.url.host })
+            assertEquals(false, session.routeHealthy(PlaybackRouteTag.LF))
+            assertNull(session.routeHealthy(PlaybackRouteTag.HL))
+        } finally {
+            PlaybackRoutePreference.pinned = previous
+        }
+    }
+
     @Test fun emptyAlternateAfterATabTimeoutDoesNotMakeAllModelsEmpty() {
         val requests = mutableListOf<Request>()
         val timeout = java.io.InterruptedIOException("deadline reached")
