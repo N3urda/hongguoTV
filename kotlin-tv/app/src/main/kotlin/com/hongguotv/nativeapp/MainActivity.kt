@@ -1277,9 +1277,10 @@ class MainActivity : Activity() {
             }
         } else if (tab > 2) {
             val personalTabs = row()
-            listOf(3 to "收藏", 4 to "观看历史", 5 to "预约").forEach { (index, label) ->
+            val sectionTabs = listOf(3 to "收藏", 4 to "观看历史", 5 to "预约").map { (index, label) ->
                 addButton(personalTabs, label, index == tab) { switchTab(index) }
             }
+            val headingUpTarget = sectionTabs.last().id
             personalTabs.addView(Space(this), lp(0, 1).apply { weight = 1f })
             addButton(personalTabs, "退出应用") { confirmExit() }.isFocusableInTouchMode = false
             container.addView(personalTabs)
@@ -1299,7 +1300,7 @@ class MainActivity : Activity() {
             if (isFavorites())
                 favoriteCheck =
                     addButton(heading, "检查更新") { favoriteMonitor.check(force = true) }
-                        .apply { nextFocusUpId = nav[tab].id }
+                        .apply { nextFocusUpId = headingUpTarget }
             if (isHistory() && library.history().isNotEmpty()) {
                 historyManage =
                     addButton(heading, "管理本机记录") {
@@ -1322,7 +1323,7 @@ class MainActivity : Activity() {
                                 }
                             }
                         }
-                        .apply { nextFocusUpId = nav[tab].id }
+                        .apply { nextFocusUpId = headingUpTarget }
             }
             if (accountCatalog()) {
                 historyManage =
@@ -1339,9 +1340,9 @@ class MainActivity : Activity() {
                             if (!cloudAccount.signedIn) cloudAccount.show()
                             else refreshAccountSection()
                         }
-                        .apply { nextFocusUpId = nav[tab].id }
+                        .apply { nextFocusUpId = headingUpTarget }
                 addButton(heading, "账号管理") { cloudAccount.show() }
-                    .apply { nextFocusUpId = nav[tab].id }
+                    .apply { nextFocusUpId = headingUpTarget }
             }
             container.addView(heading)
             if (tab == 3 || tab == 4) {
