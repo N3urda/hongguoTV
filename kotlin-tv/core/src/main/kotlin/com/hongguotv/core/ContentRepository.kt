@@ -310,7 +310,7 @@ constructor(
         val query = Signer.encode(profile.toSortedMap())
         val payload = """{"biz_param":{"need_all_video_definition":true,"video_platform":3},"content_type":1,"video_id":"$id"}""".toByteArray()
         val request = Request.Builder()
-            .url("https://${PlayRetryPlan.host(0)}/novel/player/video_model/v1/?$query")
+            .url("https://${PlaybackRoutePreference.host() ?: PlayRetryPlan.host(0)}/novel/player/video_model/v1/?$query")
             .header("User-Agent", VendorConstants.VIDEO_UA.replace("/71332", "/73532"))
             .header("Accept", "application/json").header("Sdk-Version", "2").header("X-XS-From-Web", "0")
             .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
@@ -895,7 +895,7 @@ constructor(
             "from_video_id" to "",
         )
         // One preferred request; the legacy path retains the bounded cross-host retry budget.
-        for (host in listOf(PlayRetryPlan.hosts.first())) {
+        for (host in listOf(PlaybackRoutePreference.host() ?: PlayRetryPlan.hosts.first())) {
             val request = if (mobileV5) MobilePlayback.videoTabRequest(id, identity.values, host, clock())
             else playbackRequest(
                 "https://$host/reading/bookapi/video_tab/multi_video_model/v1/",
@@ -1015,7 +1015,8 @@ constructor(
         onPrimaryEmpty: (() -> Unit)?,
     ): StreamLadder {
         return try {
-            MobilePlayback.ladder(id, profile.values, http, MobilePlayback.signer, clock(), acceptable = acceptable)
+            MobilePlayback.ladder(id, profile.values, http, MobilePlayback.signer, clock(),
+                host = PlaybackRoutePreference.host(), acceptable = acceptable)
                 .also { profile.recordPlayablePrimaryModel() }
         } catch (empty: EmptyPlaybackResponseException) {
             profile.recordEmptyPrimaryModel(clock())
@@ -1050,7 +1051,7 @@ constructor(
             if (rows.isNotEmpty()) return MobilePlayback.compatibleLadder(model, transport, rows, acceptable)
 
             // The tab model can contain only bytevc2. The mobile model on the same host can supply HEVC.
-            val alternateHost = PlayRetryPlan.host(0)
+            val alternateHost = PlaybackRoutePreference.host() ?: PlayRetryPlan.host(0)
             try {
                 MobilePlayback.ladder(
                     id, profile.values, http, MobilePlayback.signer, clock(), host = alternateHost, acceptable = acceptable,

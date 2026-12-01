@@ -109,6 +109,13 @@ class PlaybackDeviceSession(
     @Synchronized
     internal fun existing(): Profile? = ready
 
+    /** 设置界面用：当前最健康的播放线路代号（身份未就绪时为 AUTO）。 */
+    fun preferredRoute(): PlaybackRouteTag = ready?.routes?.preferred() ?: PlaybackRouteTag.AUTO
+
+    /** 设置界面用：指定线路此刻是否可用（未处于冷却封锁）。 */
+    fun routeHealthy(tag: PlaybackRouteTag): Boolean =
+        ready?.routes?.healthy(tag, System.currentTimeMillis()) ?: true
+
     @Synchronized
     internal fun takeModel(id: String, owner: Any, now: Long) = ready?.takeModel(id, owner, now)
 

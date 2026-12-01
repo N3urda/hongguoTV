@@ -234,6 +234,12 @@ class MainActivity : Activity() {
     private var seasonBanner: TextView? = null
     private var nextSeasonWork: RelatedWork? = null
     private var seasonSuppressed = false
+    // 下一部：来自红果相关剧单的首个可播剧集，预取后供菜单与自动连播共用。
+    private var nextSeriesCandidate: Series? = null
+    private var seriesGeneration = 0
+    private var seriesPending = false
+    private var seriesSuppressed = false
+    private var seriesFailedAt = 0L
     private var seasonPending = false
     private var detailAutoplay = true
     private var libraryLoadError: Throwable? = null
@@ -530,6 +536,7 @@ class MainActivity : Activity() {
                     if (hud.visibility == View.VISIBLE || library.alwaysShowProgress) updatePlaybackText()
                     maybePrefetch()
                     maybePrepareSeason()
+                    maybePrepareSeries()
                     updateSeasonBanner()
                     val now = android.os.SystemClock.elapsedRealtime()
                     if (android.util.Log.isLoggable("HGPlayback", android.util.Log.DEBUG) && now - lastPlaybackDiagnosticAt >= 1000) {
@@ -2470,9 +2477,12 @@ class MainActivity : Activity() {
                         .isFocusableInTouchMode = false
                     lateinit var decoder: TextView
                     decoder = setting("解码方式  ·  ${library.videoDecoderMode.label}") { showVideoDecoderPicker(decoder, false) }
+                    lateinit var route: TextView
+                    route = setting("播放线路  ·  ${library.playbackRoute.label}") { showRoutePicker(route, false) }
                     toggle("常驻播放进度", library.alwaysShowProgress) { library.alwaysShowProgress = it }
                     toggle("自动连播", library.autoNext) { library.autoNext = it }
                     toggle("跨季自动连播（需开启自动连播）", library.seasonAutoplay) { library.seasonAutoplay = it }
+                    toggle("看完整部后自动接相关剧单下一部（需开启自动连播）", library.seriesAutoplay) { library.seriesAutoplay = it }
                 }
                 2 -> {
                     lateinit var theme: TextView
@@ -3002,6 +3012,11 @@ class MainActivity : Activity() {
         cancelEpisodeSwitch()
         cancelNextSeason()
         seasonSuppressed = false
+        // 自动切集保留下一部候选；用户手动操作（切集/进播放）重新评估本轮。
+        if (!automaticNext) {
+            cancelNextSeries()
+            seriesSuppressed = false
+        }
         updater.interrupt()
         social.reset()
         val data = detail ?: return
@@ -3318,7 +3333,8 @@ class MainActivity : Activity() {
                                     playbackText.text = "本集已结束"
                                     showPanel()
                                     if (continueSeason && foreground && !pausedForLifecycle && !sleepStopped && library.autoNext &&
-                                        episodeIndex == data.episodes.lastIndex) finishSeason(data)
+                                        episodeIndex == data.episodes.lastIndex &&
+                                        !finishSeason(data)) finishSeries(data)
                                 }
                             }
                         }
@@ -4025,7 +4041,7 @@ class MainActivity : Activity() {
                                     playEpisode(episodeIndex + 1, automaticNext = true)
                                 } else if (foreground && requestedAutoplay && !pausedForLifecycle &&
                                     !sleepStopped && library.autoNext && episodeIndex == data.episodes.lastIndex) {
-                                    finishSeason(data)
+                                    if (!finishSeason(data)) finishSeries(data)
                                 }
                             }
                         }
@@ -4934,14 +4950,28 @@ class MainActivity : Activity() {
         comments = item(secondary, "本集评论", "comments") { social.showComments(comments) }
         lateinit var more: TextView
         more = item(secondary, "更多设置", "playback-settings") { showPlaybackSettings(more) }
-        if (nextSeasonWork != null) {
+        if (nextSeriesCandidate != null || nextSeasonWork != null) {
             val seasonal = row()
             controls.addView(seasonal)
             rows += seasonal
-            addButton(seasonal, "取消本次跨季连播") {
-                seasonSuppressed = true
-                cancelNextSeason()
-                showPanel()
+            if (nextSeriesCandidate != null) {
+                val upcoming = nextSeriesCandidate!!
+                addButton(seasonal, "直接播放《${upcoming.title}》") {
+                    cancelNextSeries()
+                    openDetail(upcoming, resume = true, fromRelated = true)
+                }
+                addButton(seasonal, "看完整部后不再自动接下一部") {
+                    seriesSuppressed = true
+                    cancelNextSeries()
+                    showPanel()
+                }
+            }
+            if (nextSeasonWork != null) {
+                addButton(seasonal, "取消本次跨季连播") {
+                    seasonSuppressed = true
+                    cancelNextSeason()
+                    showPanel()
+                }
             }
         }
         // Explicit paths keep focus inside the menu; episode shortcuts belong to fullscreen playback.
@@ -4959,6 +4989,7 @@ class MainActivity : Activity() {
     private fun showPlaybackSettings(anchor: TextView) {
         tvTools.choose("更多设置", listOf(
             "清晰度 ${library.maxQuality}P", "解码方式 ${library.videoDecoderMode.label}",
+            "播放线路 ${library.playbackRoute.label}",
             "画面 ${library.frameMode.label}",
             "定时 ${sleepTimer.label()}", "从头播放", "高级设置",
             "画面旋转 ${library.videoRotation}°",
@@ -4971,18 +5002,19 @@ class MainActivity : Activity() {
                 if (screen == "player" && anchor.isAttachedToWindow) when (choice) {
                     0 -> showQualityPicker(anchor, true)
                     1 -> showVideoDecoderPicker(anchor, true)
-                    2 -> showFramePicker(anchor, true)
-                    3 -> showSleepPicker(anchor)
-                    4 -> { seekTo(0); hidePanel() }
-                    5 -> showAdvancedPlaybackSettings(anchor)
-                    6 -> showRotationPicker(anchor)
-                    7 -> { library.alwaysShowProgress = !library.alwaysShowProgress; updatePersistentProgress(); showPlaybackSettings(anchor) }
-                    9 -> setAutoQualityDowngrade(!library.autoQualityDowngrade, true)
-                    10 -> {
+                    2 -> showRoutePicker(anchor, true)
+                    3 -> showFramePicker(anchor, true)
+                    4 -> showSleepPicker(anchor)
+                    5 -> { seekTo(0); hidePanel() }
+                    6 -> showAdvancedPlaybackSettings(anchor)
+                    7 -> showRotationPicker(anchor)
+                    8 -> { library.alwaysShowProgress = !library.alwaysShowProgress; updatePersistentProgress(); showPlaybackSettings(anchor) }
+                    10 -> setAutoQualityDowngrade(!library.autoQualityDowngrade, true)
+                    11 -> {
                         library.portraitPlayback = !library.portraitPlayback
                         applyPlaybackOrientation()
                     }
-                    8 -> {
+                    9 -> {
                         val format = if (playbackReady) player?.videoFormat else null
                         val decoder = if (playbackReady) playerDiagnostics?.videoDecoder else null
                         tvTools.info("播放信息", playbackVideoInfo(quality, format, decoder) + "\n" + playbackAudioInfo(), anchor)
@@ -4990,6 +5022,39 @@ class MainActivity : Activity() {
                 }
             }
         }, focusInTouchMode = !touchControls)
+    }
+
+    /**
+     * 线路切换：默认「自动」按健康度轮换；固定某条线路后全部播放请求只走该线路。
+     * 标签实时标注每条线路的健康状态，正在播放时切换立即重载当前集。
+     */
+    private fun showRoutePicker(anchor: TextView, inPlayer: Boolean) {
+        val tags = PlaybackRouteTag.entries
+        val session = PlaybackDeviceSession.shared
+        val labels = tags.map { tag ->
+            if (tag == PlaybackRouteTag.AUTO) "自动（当前最优 ${session.preferredRoute().label}）"
+            else "${tag.label}  ·  ${if (session.routeHealthy(tag)) "可用" else "暂时拥堵"}"
+        }
+        tvTools.choose("播放线路", labels, anchor, { choice ->
+            val tag = tags[choice]
+            if (tag != library.playbackRoute) {
+                library.playbackRoute = tag
+                if (!inPlayer) {
+                    anchor.text = "播放线路  ·  ${tag.label}"
+                } else if (screen == "player" && anchor.isAttachedToWindow) {
+                    playEpisode(episodeIndex, currentPosition(), player?.playWhenReady ?: requestedAutoplay, recreateView = true)
+                }
+            }
+        }, selected = library.playbackRoute.ordinal,
+            extra = if (library.playbackRoute != PlaybackRouteTag.AUTO) "恢复自动" else null,
+            onExtra = {
+                library.playbackRoute = PlaybackRouteTag.AUTO
+                if (!inPlayer) anchor.text = "播放线路  ·  ${PlaybackRouteTag.AUTO.label}"
+                else if (screen == "player" && anchor.isAttachedToWindow) {
+                    playEpisode(episodeIndex, currentPosition(), player?.playWhenReady ?: requestedAutoplay, recreateView = true)
+                }
+            },
+            onBack = if (inPlayer) ({ showPlaybackSettings(anchor) }) else null)
     }
 
     private fun showAdvancedPlaybackSettings(anchor: TextView) {
@@ -5212,10 +5277,10 @@ class MainActivity : Activity() {
         }, { if (token == seasonGeneration) nextSeasonWork = null })
     }
 
-    private fun finishSeason(current: Detail) {
-        val next = nextSeasonWork ?: return
+    private fun finishSeason(current: Detail): Boolean {
+        val next = nextSeasonWork ?: return false
         if (!foreground || seasonSuppressed || !library.seasonAutoplay || !library.autoNext ||
-            sleepStopped || pausedForLifecycle || detail?.series?.id != current.series.id) return
+            sleepStopped || pausedForLifecycle || detail?.series?.id != current.series.id) return false
         val token = seasonGeneration
         playbackText.text = "正在加载下一季…"
         work({ repository.detail(next.series.id) }, { result ->
@@ -5231,10 +5296,49 @@ class MainActivity : Activity() {
             playbackText.text = "下一季暂时无法加载，请稍后手动选择"
             showPanel()
         } })
+        return true
+    }
+
+    private fun cancelNextSeries() {
+        seriesGeneration++
+        seriesPending = false
+        nextSeriesCandidate = null
+    }
+
+    /** 相关剧单里的「下一部」：进入播放页即预取，供菜单跳转与整部播完自动连播共用。 */
+    private fun maybePrepareSeries() {
+        val current = detail ?: return
+        if (nextSeriesCandidate != null || seriesPending || seriesSuppressed || !foreground) return
+        // 失败后一分钟内不反复敲相关接口；related 自带进程内缓存，命中后开销很小。
+        if (android.os.SystemClock.elapsedRealtime() - seriesFailedAt < 60_000) return
+        offerNextSeries(current)
+    }
+
+    private fun offerNextSeries(current: Detail) {
+        seriesPending = true
+        val token = ++seriesGeneration
+        work({ RelatedWorks.nextSeries(current.series, repository.related(current.series.id))?.series }, { next ->
+            seriesPending = false
+            if (token == seriesGeneration && detail?.series?.id == current.series.id) nextSeriesCandidate = next
+        }, { seriesPending = false; seriesFailedAt = android.os.SystemClock.elapsedRealtime()
+            if (token == seriesGeneration) nextSeriesCandidate = null })
+    }
+
+    /** 整部播完（跨季未接手）后直接进入下一部；返回是否接手。 */
+    private fun finishSeries(current: Detail): Boolean {
+        val next = nextSeriesCandidate ?: return false
+        if (!library.seriesAutoplay || !library.autoNext ||
+            !foreground || sleepStopped || pausedForLifecycle ||
+            detail?.series?.id != current.series.id) return false
+        cancelNextSeries()
+        playbackText.text = "正在加载下一部《${next.title}》…"
+        openDetail(next, resume = true, fromRelated = true)
+        return true
     }
 
     private fun releasePlayer(keepPrepared: Boolean = false) {
         cancelNextSeason()
+        cancelNextSeries()
         social.reset()
         cancelRecovery()
         cancelPrefetchState(keepPrepared)

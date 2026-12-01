@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 package com.hongguotv.nativeapp
 
+import com.hongguotv.core.PlaybackRouteTag
+
 internal enum class VideoDecoderMode(val label: String) {
     AUTOMATIC("硬解优先（自动回退）"),
     COMPATIBLE_HARDWARE("尝试兼容硬解（HEVC）"),
@@ -16,6 +18,8 @@ internal data class ViewingPreferences(
     val videoDecoderMode: VideoDecoderMode = VideoDecoderMode.AUTOMATIC,
     val autoQualityDowngrade: Boolean = true,
     val portraitPlayback: Boolean = false,
+    val playbackRoute: PlaybackRouteTag = PlaybackRouteTag.AUTO,
+    val seriesAutoplay: Boolean = false,
 ) {
     fun initialTab(): Int = startupPage
     companion object {
@@ -25,6 +29,8 @@ internal data class ViewingPreferences(
             val oldDecoderMode = if (values["forceSoftwareDecoding"] == true) VideoDecoderMode.SOFTWARE_ONLY
                 else VideoDecoderMode.AUTOMATIC
             val decoderMode = VideoDecoderMode.entries.firstOrNull { it.name == values["videoDecoderMode"] }
+            val route = PlaybackRouteTag.entries.firstOrNull { it.name == values["playbackRouteTag"] }
+                ?: PlaybackRouteTag.AUTO
             return ViewingPreferences(
                 number("startupTab", 0..8, if (values["startupPage"] == 1) 4 else 0),
                 values["homeAutoplay"] as? Boolean ?: true, number("clockMode", 0..2, 1),
@@ -32,6 +38,8 @@ internal data class ViewingPreferences(
                 decoderMode ?: oldDecoderMode,
                 values["autoQualityDowngrade"] as? Boolean ?: true,
                 values["portraitPlayback"] as? Boolean ?: false,
+                route,
+                values["seriesAutoplay"] as? Boolean ?: false,
             )
         }
     }

@@ -9,22 +9,32 @@ internal class PlaybackRoutes {
         PlayRetryPlan.hosts.map { Route(false, it) }
     private val health = routes.associateWith { Health() }
 
-    @Synchronized
-    fun plan(now: Long, speculative: Boolean): List<Route> {
-        val available = routes.filter { health.getValue(it).blockedUntil <= now }
-            .sortedByDescending { health.getValue(it).success }
-        if (available.isNotEmpty()) {
-            if (speculative) return available.take(1)
-            // 单集接口不适用于部分内容时，仍保留一次最早冷却的批量接口探测，避免只剩单集接口可选。
-            return if (available.none { !it.single }) available + listOf(routes.filter { !it.single }.minBy { health.getValue(it).blockedUntil })
-                else available
-        }
-        // 后台不探测冷却路径；前台只探测最早可恢复的一条，不再逐个撞已知空响应。
-        return if (speculative) emptyList() else listOf(routes.filter { !it.single }.minBy { health.getValue(it).blockedUntil })
+    // 固定线路时只保留该线路对应的路径（单集快速路径 host(0) 属于线路 B）；未登记的域名回退全部。
+    private fun activeRoutes(): List<Route> {
+        val pinned = PlaybackRoutePreference.host() ?: return routes
+        val matches = routes.filter { it.host == pinned }
+        return if (matches.isEmpty()) routes else matches
     }
 
     @Synchronized
-    fun exhausted(now: Long) = routes.all { health.getValue(it).let { h -> h.empty && h.blockedUntil > now } }
+    fun plan(now: Long, speculative: Boolean): List<Route> {
+        val active = activeRoutes()
+        val available = active.filter { health.getValue(it).blockedUntil <= now }
+            .sortedByDescending { health.getValue(it).success }
+        if (available.isNotEmpty()) {
+            if (speculative) return available.take(1)
+            if (active.none { !it.single } || active.size < routes.size) return available
+            // 单集接口不适用于部分内容时，仍保留一次最早冷却的批量接口探测，避免只剩单集接口可选。
+            return if (available.none { !it.single }) available + listOf(active.filter { !it.single }.minBy { health.getValue(it).blockedUntil })
+                else available
+        }
+        // 后台不探测冷却路径；前台只探测最早可恢复的一条，不再逐个撞已知空响应。
+        if (speculative) return emptyList()
+        return listOf(active.filter { !it.single }.minBy { health.getValue(it).blockedUntil })
+    }
+
+    @Synchronized
+    fun exhausted(now: Long) = activeRoutes().all { health.getValue(it).let { h -> h.empty && h.blockedUntil > now } }
 
     @Synchronized
     fun success(route: Route, now: Long) {
@@ -37,5 +47,19 @@ internal class PlaybackRoutes {
             blockedUntil = now + if (empty) 30_000 else 5_000
             this.empty = empty
         }
+    }
+
+    /** 设置界面展示：当前哪条线路最健康（非单集路径里最近成功的一条）。 */
+    @Synchronized
+    fun preferred(): PlaybackRouteTag =
+        routes.filter { !it.single }.maxByOrNull { health.getValue(it).success }
+            ?.let { PlaybackRouteTag.of(it.host) } ?: PlaybackRouteTag.AUTO
+
+    /** 设置界面展示：线路当前是否可用（未在冷却中）。 */
+    @Synchronized
+    fun healthy(tag: PlaybackRouteTag, now: Long): Boolean {
+        val host = PlaybackRouteTag.resolve(tag) ?: return true
+        val route = routes.firstOrNull { !it.single && it.host == host } ?: return false
+        return health.getValue(route).blockedUntil <= now
     }
 }
