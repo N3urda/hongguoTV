@@ -3027,6 +3027,7 @@ class MainActivity : Activity() {
         updater.interrupt()
         social.reset()
         val data = detail ?: return
+        if (nextSeriesFor != null && nextSeriesFor != data.series.id) cancelNextSeries()
         var playbackStarted = android.os.SystemClock.elapsedRealtime()
         val keepRecoveryStatus = recovering || (screen == "player" && playError && index == episodeIndex)
         val reuse =
