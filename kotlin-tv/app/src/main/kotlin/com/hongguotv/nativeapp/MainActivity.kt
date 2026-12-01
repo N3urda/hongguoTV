@@ -664,6 +664,9 @@ class MainActivity : Activity() {
         artwork = ArtworkLoader(this)
         tvTools = TvTools(this)
         root = FrameLayout(this).apply { background = TvVisual.backdrop(this@MainActivity) }
+        root.addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
+            if (right - left != oldRight - oldLeft || bottom - top != oldBottom - oldTop) applyVideoRotation()
+        }
         setContentView(root)
         CodecCapabilities.init(this)
         CodecCapabilities.logDeviceCapabilities()
@@ -3123,7 +3126,6 @@ class MainActivity : Activity() {
                 }
             playerView = view
             root.addView(view, FrameLayout.LayoutParams(-1, -1, Gravity.CENTER))
-            view.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> applyVideoRotation() }
             view.post { if (playerView === view) applyVideoRotation() }
             persistentBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
                 max = 1000
@@ -4416,8 +4418,8 @@ class MainActivity : Activity() {
 
     private fun setTouchOverlayVisible(touch: Boolean) {
         touchControls = touch
-        touchSeekMediaId = null
         val showSeek = touch && !playError && !recoveryDisplayActive
+        if (!showSeek) touchSeekMediaId = null
         touchSeekBar?.visibility = if (showSeek) View.VISIBLE else View.GONE
         touchExit?.visibility = if (touch || playError || recoveryDisplayActive) View.VISIBLE else View.GONE
         remotePlaybackGuide?.visibility = if (touch) View.GONE else View.VISIBLE
@@ -4447,7 +4449,8 @@ class MainActivity : Activity() {
 
                 override fun onProgressChanged(bar: SeekBar, progress: Int, fromUser: Boolean) {
                     if (!fromUser) return
-                    if (touchSeekMediaId == null) seekFromTouch(bar) else updatePlaybackText()
+                    if (touchSeekMediaId != null) updatePlaybackText()
+                    else if (!bar.isPressed) seekFromTouch(bar)
                 }
 
                 override fun onStopTrackingTouch(bar: SeekBar) {
@@ -4460,7 +4463,7 @@ class MainActivity : Activity() {
         }
 
     private fun seekFromTouch(bar: SeekBar) {
-        if (bar !== touchSeekBar || !touchControls || !bar.isEnabled) return
+        if (bar !== touchSeekBar || !touchControls || !bar.isEnabled || !bar.isShown) return
         val duration = player?.duration ?: return
         seekTo(duration * bar.progress / bar.max)
     }
@@ -4782,14 +4785,19 @@ class MainActivity : Activity() {
     }
 
     private fun applyVideoRotation() {
-        val view=playerView ?: return
-        if(root.width<=0 || root.height<=0) return
-        val canvas=VideoRotation.canvas(root.width,root.height,library.videoRotation)
-        val params=view.layoutParams as FrameLayout.LayoutParams
-        if(params.width!=canvas.width || params.height!=canvas.height) {
-            params.width=canvas.width; params.height=canvas.height; params.gravity=Gravity.CENTER; view.layoutParams=params
+        val view = playerView ?: return
+        if (root.width <= 0 || root.height <= 0) return
+        val rotation = library.videoRotation
+        val canvas = if (rotation % 180 != 0) VideoRotation.canvas(root.width, root.height, rotation) else null
+        val width = canvas?.width ?: ViewGroup.LayoutParams.MATCH_PARENT
+        val height = canvas?.height ?: ViewGroup.LayoutParams.MATCH_PARENT
+        val params = view.layoutParams as FrameLayout.LayoutParams
+        if (params.width != width || params.height != height) {
+            params.width = width
+            params.height = height
+            view.layoutParams = params
         }
-        view.rotation=library.videoRotation.toFloat()
+        view.rotation = rotation.toFloat()
     }
     private fun showRotationPicker(anchor: TextView) {
         tvTools.choose("画面旋转 · 仅旋转视频",VideoRotation.options.map { "${it}°" },anchor,{ index ->
