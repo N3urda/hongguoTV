@@ -76,6 +76,12 @@ class Library(context: Context) {
             viewing = viewing.copy(autoQualityDowngrade = value)
             put("autoQualityDowngrade", value)
         }
+    var portraitPlayback: Boolean
+        get() = viewing.portraitPlayback
+        set(value) {
+            viewing = viewing.copy(portraitPlayback = value)
+            put("portraitPlayback", value)
+        }
     var homeAutoplay: Boolean
         get() = viewing.homeAutoplay
         set(value) {

@@ -21,6 +21,8 @@ internal class EpisodeSelectorView(
     onSelect: (Int) -> Unit,
     private val transparent: Boolean = false,
     private val showJump: Boolean = true,
+    columns: Int = 10,
+    private val touchMode: Boolean = false,
 ) : LinearLayout(context) {
     val groupButtons = mutableListOf<TextView>()
     val episodes = mutableListOf<View>()
@@ -33,7 +35,7 @@ internal class EpisodeSelectorView(
         textSize = 16f
         gravity = Gravity.CENTER
         isFocusable = true
-        isFocusableInTouchMode = true
+        isFocusableInTouchMode = !touchMode
         isClickable = true
         isSelected = selected
         setTextColor(TvStyle.text)
@@ -86,12 +88,12 @@ internal class EpisodeSelectorView(
         if (showJump) ranges.addView(jump, LayoutParams(-2, dp(44)))
         addView(ranges, LayoutParams(-1, dp(54)))
         addView(TextView(context).apply {
-            text = "高亮为当前集 · 上次为续播位置 · 方向键选择，确定播放"
+            text = if (touchMode) "点按集数播放" else "高亮为当前集 · 上次为续播位置 · 方向键选择，确定播放"
             textSize = 12f
             setTextColor(TvStyle.muted)
             setPadding(0, 0, 0, dp(6))
         })
-        (group * 20 until minOf((group + 1) * 20, count)).toList().chunked(10).forEach { numbers ->
+        (group * 20 until minOf((group + 1) * 20, count)).toList().chunked(columns).forEach { numbers ->
             val row = LinearLayout(context)
             numbers.forEach { index ->
                 val cell = button("${index + 1}" + when {
@@ -113,7 +115,7 @@ internal class EpisodeSelectorView(
                 row.addView(cell, LayoutParams(0, dp(52), 1f).apply { rightMargin = dp(6) })
                 episodes += cell
             }
-            repeat(10 - numbers.size) { row.addView(Space(context), LayoutParams(0, dp(52), 1f).apply { rightMargin = dp(6) }) }
+            repeat(columns - numbers.size) { row.addView(Space(context), LayoutParams(0, dp(52), 1f).apply { rightMargin = dp(6) }) }
             addView(row, LayoutParams(-1, dp(60)))
         }
         val activeGroup = groupButtons[group.coerceIn(groupButtons.indices)]
@@ -128,10 +130,10 @@ internal class EpisodeSelectorView(
         jump.nextFocusUpId = jump.id
         jump.nextFocusDownId = episodes.firstOrNull()?.id ?: jump.id
         episodes.forEachIndexed { i, cell ->
-            cell.nextFocusLeftId = if (i % 10 == 0) cell.id else episodes[i - 1].id
-            cell.nextFocusRightId = if (i % 10 == 9 || i == episodes.lastIndex) cell.id else episodes[i + 1].id
-            cell.nextFocusUpId = if (i >= 10) episodes[i - 10].id else activeGroup.id
-            cell.nextFocusDownId = episodes.getOrNull(i + 10)?.id ?: cell.id
+            cell.nextFocusLeftId = if (i % columns == 0) cell.id else episodes[i - 1].id
+            cell.nextFocusRightId = if (i % columns == columns - 1 || i == episodes.lastIndex) cell.id else episodes[i + 1].id
+            cell.nextFocusUpId = if (i >= columns) episodes[i - columns].id else activeGroup.id
+            cell.nextFocusDownId = episodes.getOrNull(i + columns)?.id ?: cell.id
         }
         scroll.post { scroll.scrollTo((activeGroup.left - scroll.width / 2 + activeGroup.width / 2).coerceAtLeast(0), 0) }
     }

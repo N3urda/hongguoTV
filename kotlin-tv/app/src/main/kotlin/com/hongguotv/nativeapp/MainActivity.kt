@@ -6,6 +6,8 @@ package com.hongguotv.nativeapp
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Context
+import android.content.pm.ActivityInfo
+import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -416,6 +418,11 @@ class MainActivity : Activity() {
     private lateinit var root: FrameLayout
     private var generation = 0
     private var screen = "catalog"
+        set(value) {
+            if (field == value) return
+            field = value
+            applyPlaybackOrientation()
+        }
     private var tab = 0
     private var startupApplied = false
     private var settingsAccountStatus: TextView? = null
@@ -472,6 +479,11 @@ class MainActivity : Activity() {
     private lateinit var progressBar: ProgressBar
     private lateinit var controls: LinearLayout
     private var panel = false
+    private var touchControls = false
+    private var touchSeekBar: SeekBar? = null
+    private var touchExit: TextView? = null
+    private var remotePlaybackGuide: TextView? = null
+    private var touchSeekMediaId: String? = null
     // Consume the entire shortcut press, even when ACTION_DOWN opens a focusable panel.
     private val playerShortcutKeys = mutableSetOf<Int>()
     private var playerBackDownTime: Long? = null
@@ -1265,6 +1277,8 @@ class MainActivity : Activity() {
             listOf(3 to "收藏", 4 to "观看历史", 5 to "预约").forEach { (index, label) ->
                 addButton(personalTabs, label, index == tab) { switchTab(index) }
             }
+            personalTabs.addView(Space(this), lp(0, 1).apply { weight = 1f })
+            addButton(personalTabs, "退出应用") { confirmExit() }.isFocusableInTouchMode = false
             container.addView(personalTabs)
             val heading = row().apply { setPadding(0, dp(4), 0, dp(4)) }
             heading.addView(
@@ -2355,7 +2369,7 @@ class MainActivity : Activity() {
             entries += view
             return view
         }
-        fun toggle(label: String, checked: Boolean, change: (Boolean) -> Unit) {
+        fun toggle(label: String, checked: Boolean, change: (Boolean) -> Unit): LinearLayout {
             val view = row().apply {
                 focusStyle(this)
                 setPadding(dp(20), dp(11), dp(14), dp(11))
@@ -2383,6 +2397,7 @@ class MainActivity : Activity() {
             view.setOnClickListener { control.isChecked = !control.isChecked; change(control.isChecked); describe() }
             content.addView(view, lp(-1, -2).apply { bottomMargin = dp(8) })
             entries += view
+            return view
         }
         lateinit var render: (Int) -> Unit
         val buttons = categories.mapIndexed { index, title ->
@@ -2448,6 +2463,8 @@ class MainActivity : Activity() {
                     frame = setting("画面模式  ·  ${library.frameMode.label}") { showFramePicker(frame, false) }
                     lateinit var rotationButton: TextView
                     rotationButton = setting("画面旋转  ·  ${library.videoRotation}°") { showRotationPicker(rotationButton) }
+                    toggle("竖屏播放", library.portraitPlayback) { library.portraitPlayback = it }
+                        .isFocusableInTouchMode = false
                     lateinit var decoder: TextView
                     decoder = setting("解码方式  ·  ${library.videoDecoderMode.label}") { showVideoDecoderPicker(decoder, false) }
                     toggle("常驻播放进度", library.alwaysShowProgress) { library.alwaysShowProgress = it }
@@ -2969,6 +2986,7 @@ class MainActivity : Activity() {
     ) {
         val keepOverlayHidden = screen == "player" && !panel && hud.visibility != View.VISIBLE
         val restoreControls = automaticNext && panel && !playError
+        val restoreTouchControls = touchControls
         val restoreControlTag = if (restoreControls) controls.findFocus()?.tag else null
         if (automaticNext) {
             if (pendingEpisodeTarget != null) return
@@ -3097,10 +3115,11 @@ class MainActivity : Activity() {
                     layoutInflater.inflate(R.layout.video_player, root, false) as PlayerView else PlayerView(this)).apply {
                     useController = false
                     resizeMode = frameResizeMode()
-                    isFocusable = false
                     setKeepContentOnPlayerReset(true)
                     setShutterBackgroundColor(Color.BLACK)
                     setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
+                    setOnClickListener { toggleTouchControls() }
+                    isFocusable = false
                 }
             playerView = view
             root.addView(view, FrameLayout.LayoutParams(-1, -1, Gravity.CENTER))
@@ -3130,19 +3149,10 @@ class MainActivity : Activity() {
                 background = rounded(Color.argb(150, 11, 15, 21))
                 isFocusable = false
             }.also { clock ->
-                root.addView(clock, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END).apply {
-                    topMargin = (resources.displayMetrics.heightPixels * .05f).toInt()
-                    rightMargin = dp(widthDp() * .05f)
-                })
+                root.addView(clock, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END))
             }
             hud =
                 column().apply {
-                    setPadding(
-                        dp(widthDp() * .05f),
-                        dp(20),
-                        dp(widthDp() * .05f),
-                        (resources.displayMetrics.heightPixels * .05f).toInt(),
-                    )
                     background =
                         GradientDrawable(
                             GradientDrawable.Orientation.TOP_BOTTOM,
@@ -3155,7 +3165,15 @@ class MainActivity : Activity() {
                     ellipsize = TextUtils.TruncateAt.END
                     setTypeface(null, Typeface.BOLD)
                 }
-            hud.addView(playbackTitle)
+            val titleRow = row()
+            titleRow.addView(playbackTitle, lp(0, -2).apply { weight = 1f })
+            touchExit = button("退出全屏") { returnToDetail() }.apply {
+                tag = "exit-fullscreen"
+                minHeight = dp(48)
+                isFocusable = false
+                visibility = View.GONE
+            }.also { titleRow.addView(it, lp(-2, -2)) }
+            hud.addView(titleRow)
             playbackText = text("", 15f, Color.LTGRAY).apply { setPadding(0, dp(10), 0, dp(9)) }
             hud.addView(playbackText)
             progressBar =
@@ -3165,11 +3183,11 @@ class MainActivity : Activity() {
                     progressBackgroundTintList = android.content.res.ColorStateList.valueOf(surface)
                 }
             hud.addView(progressBar, lp(-1, dp(4)))
-            hud.addView(
-                text("观看时 ↑ 上一集  ↓ 下一集  ← → 快退/快进\n确认 暂停/继续并打开菜单 · 菜单键 打开菜单", 13f, Color.LTGRAY).apply {
-                    setPadding(0, dp(12), 0, 0)
-                }
-            )
+            touchSeekBar = buildTouchSeekBar().also { hud.addView(it, lp(-1, dp(48))) }
+            remotePlaybackGuide =
+                text("观看时 ↑ 上一集  ↓ 下一集  ← → 快退/快进\n确认 暂停/继续并打开菜单 · 菜单键 打开菜单", 13f, Color.LTGRAY)
+                    .apply { setPadding(0, dp(12), 0, 0) }
+                    .also { hud.addView(it) }
             controls =
                 column().apply {
                     setPadding(0, dp(12), 0, 0)
@@ -3183,11 +3201,12 @@ class MainActivity : Activity() {
                 },
                 FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM),
             )
+            fitPlaybackOverlay()
         }
         playbackTitle.text = "${data.series.title}  ·  第 ${episodeIndex+1} 集"
         playbackText.text = preparingPlaybackText(recoveryDisplayActive, lastPlaybackFailure, false)
         progressBar.progress = 0
-        progressBar.visibility = View.VISIBLE
+        setTouchOverlayVisible(false)
         main.removeCallbacks(hideHud)
         hud.visibility = if (hideAutoplayOverlay) View.GONE else View.VISIBLE
         updateClock()
@@ -3200,7 +3219,7 @@ class MainActivity : Activity() {
         transportPlay = null
         sleepButton = null
         if (restoreControls) {
-            showPanel()
+            showPanel(touch = restoreTouchControls)
             if (restoreControlTag != null) controls.findViewWithTag<View>(restoreControlTag)?.requestFocus()
         }
         syncMediaSession()
@@ -3663,6 +3682,7 @@ class MainActivity : Activity() {
             controls.removeAllViews()
             controls.visibility = View.GONE
             panel = false
+            setTouchOverlayVisible(false)
         }
         // Preserve a hidden overlay for both automatic and remote episode switches.
         hideAutoplayOverlay = completed || hud.visibility != View.VISIBLE
@@ -3932,7 +3952,7 @@ class MainActivity : Activity() {
         playError = false
         panel = false
         quality = "伴机转码 $qualityLabel"
-        progressBar.visibility = View.VISIBLE
+        setTouchOverlayVisible(false)
         playbackText.text = "正在由伴机转码…"
         controls.removeAllViews()
         controls.visibility = View.GONE
@@ -3961,7 +3981,7 @@ class MainActivity : Activity() {
             return
         }
         playbackText.text = "正在由伴机转码…"
-        progressBar.visibility = View.VISIBLE
+        setTouchOverlayVisible(false)
         val requestedId = data.episodes[episodeIndex]
         val ticket = generation
         work(
@@ -4306,7 +4326,7 @@ class MainActivity : Activity() {
         }
         playError = true
         player?.pause()
-        progressBar.visibility = View.GONE
+        setTouchOverlayVisible(touchControls)
         hud.visibility = View.VISIBLE
         controls.removeAllViews()
         controls.visibility = View.VISIBLE
@@ -4372,6 +4392,79 @@ class MainActivity : Activity() {
         )
     }
 
+    private fun fitPlaybackOverlay() {
+        val side = dp(widthDp() * .05f)
+        val bottom = (resources.displayMetrics.heightPixels * .05f).toInt()
+        hud.setPadding(side, dp(20), side, bottom)
+        playbackClock?.let { clock ->
+            val params = clock.layoutParams as FrameLayout.LayoutParams
+            params.topMargin = bottom
+            params.rightMargin = side
+            clock.layoutParams = params
+        }
+    }
+
+    private fun toggleTouchControls() {
+        if (!foreground || screen != "player" || playerModalOpen()) return
+        when {
+            playError || recoveryDisplayActive -> setTouchOverlayVisible(true)
+            episodePanel != null -> episodePanel?.dismiss()
+            panel && touchControls -> if (waitingForFirstFrame) hidePanel() else hidePlaybackOverlay()
+            else -> showPanel(touch = true)
+        }
+    }
+
+    private fun setTouchOverlayVisible(touch: Boolean) {
+        touchControls = touch
+        touchSeekMediaId = null
+        val showSeek = touch && !playError && !recoveryDisplayActive
+        touchSeekBar?.visibility = if (showSeek) View.VISIBLE else View.GONE
+        touchExit?.visibility = if (touch || playError || recoveryDisplayActive) View.VISIBLE else View.GONE
+        remotePlaybackGuide?.visibility = if (touch) View.GONE else View.VISIBLE
+        if (::progressBar.isInitialized)
+            progressBar.visibility = if (showSeek || playError) View.GONE else View.VISIBLE
+    }
+
+    private fun buildTouchSeekBar(): SeekBar =
+        SeekBar(this).apply {
+            max = 1000
+            tag = "touch-playback-progress"
+            contentDescription = "播放进度"
+            progressTintList = android.content.res.ColorStateList.valueOf(accent)
+            progressBackgroundTintList = android.content.res.ColorStateList.valueOf(surface)
+            thumbTintList = android.content.res.ColorStateList.valueOf(accent)
+            isFocusable = false
+            isEnabled = false
+            visibility = View.GONE
+            setOnTouchListener { _, event ->
+                if (event.actionMasked == MotionEvent.ACTION_CANCEL) touchSeekMediaId = null
+                false
+            }
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onStartTrackingTouch(bar: SeekBar) {
+                    touchSeekMediaId = player?.currentMediaItem?.mediaId
+                }
+
+                override fun onProgressChanged(bar: SeekBar, progress: Int, fromUser: Boolean) {
+                    if (!fromUser) return
+                    if (touchSeekMediaId == null) seekFromTouch(bar) else updatePlaybackText()
+                }
+
+                override fun onStopTrackingTouch(bar: SeekBar) {
+                    val mediaId = touchSeekMediaId
+                    touchSeekMediaId = null
+                    if (mediaId != null && player?.currentMediaItem?.mediaId == mediaId) seekFromTouch(bar)
+                    else updatePlaybackText()
+                }
+            })
+        }
+
+    private fun seekFromTouch(bar: SeekBar) {
+        if (bar !== touchSeekBar || !touchControls || !bar.isEnabled) return
+        val duration = player?.duration ?: return
+        seekTo(duration * bar.progress / bar.max)
+    }
+
     private fun hidePlaybackOverlay() {
         main.removeCallbacks(hideHud)
         if (waitingForFirstFrame && !playError && !hideAutoplayOverlay) {
@@ -4379,6 +4472,7 @@ class MainActivity : Activity() {
             return
         }
         panel = false
+        setTouchOverlayVisible(false)
         controls.visibility = View.GONE
         controls.clearFocus()
         hud.visibility = View.GONE
@@ -4475,7 +4569,7 @@ class MainActivity : Activity() {
         waitingForFirstFrame = false
         recoveryDisplayActive = false
         playError = true
-        progressBar.visibility = View.GONE
+        setTouchOverlayVisible(touchControls)
         playbackText.text = "$lastPlaybackFailure\n恢复已取消，观看位置已保留。"
         controls.removeAllViews()
         addButton(controls, "立即重试") { playEpisode(episodeIndex, retryPosition, retryAutoplay) }
@@ -4500,9 +4594,16 @@ class MainActivity : Activity() {
 
     private fun updatePlaybackText() {
         updatePersistentProgress()
-        transportPlay?.text = if (player?.playWhenReady == true) "暂停" else "播放"
+        val p = player
+        transportPlay?.text = if (p?.playWhenReady ?: requestedAutoplay) "暂停" else "播放"
         sleepButton?.text = "定时 ${sleepTimer.label()}"
         if (screen != "player" || playError) return
+        val duration = p?.duration?.coerceAtLeast(0) ?: 0L
+        val touchSeek = touchSeekBar?.takeIf { it.visibility == View.VISIBLE }
+        touchSeek?.apply {
+            isEnabled = playbackReady && duration > 0 && p?.isCurrentMediaItemSeekable == true
+            if (touchSeekMediaId == null) progress = PlaybackProgressDisplay.value(currentPosition(), duration)
+        }
         if (waitingForFirstFrame && !sleepStopped) {
             playbackText.text = if (!requestedAutoplay && playbackReady)
                 (if (recoveryDisplayActive) "$lastPlaybackFailure\n" else "") + "已准备好 · 保持暂停，按播放开始"
@@ -4519,9 +4620,10 @@ class MainActivity : Activity() {
                     if (video == null) "正在获取播放地址…" else "正在缓冲…"
             return
         }
-        val p = player ?: return
-        val duration = p.duration.coerceAtLeast(0)
-        val position = pendingSeek ?: p.currentPosition
+        if (p == null) return
+        val position = if (touchSeek?.isEnabled == true && touchSeekMediaId != null &&
+            touchSeekMediaId == p.currentMediaItem?.mediaId
+        ) duration * touchSeek.progress / touchSeek.max else pendingSeek ?: p.currentPosition
         val state =
             when {
                 p.playbackState == Player.STATE_BUFFERING -> "缓冲中"
@@ -4776,42 +4878,54 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun showPanel() {
+    private fun showPanel(touch: Boolean = touchControls) {
         seasonBanner?.visibility = View.GONE
         if (playError || recoveryDisplayActive) return
         if (episodePanel != null) { showHud(); return }
         cancelEpisodeSwitch()
         val focusedTag = controls.findFocus()?.tag
         panel = true
+        setTouchOverlayVisible(touch)
         showHud()
         controls.visibility = View.VISIBLE
         controls.removeAllViews()
         val primary = row()
         controls.addView(primary)
+        val rows = mutableListOf(primary)
+        val portrait = resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT
+        val secondary = if (portrait) {
+            row().also {
+                controls.addView(it)
+                rows += it
+            }
+        } else primary
         fun item(row: LinearLayout, title: String, key: String, action: () -> Unit): TextView =
             PlaybackIconButton(this, key).apply {
                 text = title
                 tag = key
+                // Focusable-in-touch-mode views can spend the first tap acquiring focus.
+                if (touch) isFocusableInTouchMode = false
                 setOnClickListener { action() }
-                row.addView(this, LinearLayout.LayoutParams(dp(64), dp(52)).apply { rightMargin = dp(16) })
+                val params = if (portrait) lp(0, dp(52)).apply { weight = 1f }
+                    else lp(dp(64), dp(52)).apply { rightMargin = dp(16) }
+                row.addView(this, params)
             }
         val play = item(primary, if (requestedAutoplay) "暂停" else "播放", "transport-play") {
             val play = !(player?.playWhenReady ?: requestedAutoplay)
             episodePanel?.dismiss()
             requestPlayback(play)
-            hidePanel()
+            if (!touch) hidePanel()
         }.also { transportPlay = it }
         lateinit var episodes: TextView
         episodes = item(primary, "选集", "episodes") { showEpisodePanel(episodes) }
         lateinit var speed: TextView
         speed = item(primary, "倍速 ${PlaybackSpeed.label(library.playbackSpeed)}", "speed") { showSpeedPicker(speed) }
         lateinit var danmaku: TextView
-        danmaku = item(primary, "弹幕设置", "danmaku") { social.settings(danmaku) }
+        danmaku = item(secondary, "弹幕设置", "danmaku") { social.settings(danmaku) }
         lateinit var comments: TextView
-        comments = item(primary, "本集评论", "comments") { social.showComments(comments) }
+        comments = item(secondary, "本集评论", "comments") { social.showComments(comments) }
         lateinit var more: TextView
-        more = item(primary, "更多设置", "playback-settings") { showPlaybackSettings(more) }
-        val rows = mutableListOf(primary)
+        more = item(secondary, "更多设置", "playback-settings") { showPlaybackSettings(more) }
         if (nextSeasonWork != null) {
             val seasonal = row()
             controls.addView(seasonal)
@@ -4843,6 +4957,7 @@ class MainActivity : Activity() {
             "常驻播放进度 ${if (library.alwaysShowProgress) "开启" else "关闭"}",
             "播放信息",
             "自动降低清晰度 ${if (library.autoQualityDowngrade) "开启" else "关闭"}",
+            "播放方向 ${if (library.portraitPlayback) "竖屏" else "横屏"}",
         ), anchor, { choice ->
             main.post {
                 if (screen == "player" && anchor.isAttachedToWindow) when (choice) {
@@ -4855,6 +4970,10 @@ class MainActivity : Activity() {
                     6 -> showRotationPicker(anchor)
                     7 -> { library.alwaysShowProgress = !library.alwaysShowProgress; updatePersistentProgress(); showPlaybackSettings(anchor) }
                     9 -> setAutoQualityDowngrade(!library.autoQualityDowngrade, true)
+                    10 -> {
+                        library.portraitPlayback = !library.portraitPlayback
+                        applyPlaybackOrientation()
+                    }
                     8 -> {
                         val format = if (playbackReady) player?.videoFormat else null
                         val decoder = if (playbackReady) playerDiagnostics?.videoDecoder else null
@@ -4862,7 +4981,7 @@ class MainActivity : Activity() {
                     }
                 }
             }
-        })
+        }, focusInTouchMode = !touchControls)
     }
 
     private fun showAdvancedPlaybackSettings(anchor: TextView) {
@@ -4989,6 +5108,8 @@ class MainActivity : Activity() {
                         data.episodes.indexOf(it.episodeId).takeIf { n -> n >= 0 }
                     },
                 lastCompleted = library.progress(data.series.id)?.completed == true,
+                columns = if (resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT) 5 else 10,
+                touchMode = touchControls,
             )
         episodePanel = next
         next.show(controls, anchor)
@@ -4999,6 +5120,7 @@ class MainActivity : Activity() {
         if (playError) return
         episodePanel?.dismiss()
         panel = false
+        setTouchOverlayVisible(false)
         controls.visibility = View.GONE
         controls.clearFocus()
         showHud()
@@ -5122,6 +5244,7 @@ class MainActivity : Activity() {
         main.removeCallbacks(hideHud)
         main.removeCallbacks(seekRunnable)
         pendingSeek = null
+        touchSeekMediaId = null
         playerListener?.let { player?.removeListener(it) }
         playerListener = null
         player?.removeListener(bufferingIndicator)
@@ -5161,6 +5284,10 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun confirmExit() {
+        tvTools.confirm("退出应用", "确定退出？", currentFocus) { finish() }
+    }
+
     private fun goBack() {
         if (!library.isLoaded) {
             finish()
@@ -5173,7 +5300,7 @@ class MainActivity : Activity() {
         }
         // Navigation is the outermost level on every page, including the scan action.
         if (screen == "catalog" && catalogShell?.hasNavigationFocus == true) {
-            tvTools.confirm("退出hongguoTV", "确定退出？", currentFocus) { finish() }
+            confirmExit()
             return
         }
         if (screen == "catalog" && tab == 6) {
@@ -5333,14 +5460,22 @@ class MainActivity : Activity() {
         return super.dispatchKeyEvent(event)
     }
 
-    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+    private fun applyPlaybackOrientation() {
+        val orientation = if (screen == "player" && library.portraitPlayback)
+            ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT else ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+        if (requestedOrientation != orientation) requestedOrientation = orientation
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         if (!library.isLoaded) return
         when (screen) {
             "player" -> {
-                val position = currentPosition()
-                val autoplay = player?.playWhenReady == true && !pausedForLifecycle
-                playEpisode(episodeIndex, position, autoplay)
+                fitPlaybackOverlay()
+                if (panel && !playerModalOpen()) {
+                    episodePanel?.dismiss()
+                    showPanel()
+                }
             }
             "detail" -> if (detail != null) showDetail(false)
             else -> showCatalog()

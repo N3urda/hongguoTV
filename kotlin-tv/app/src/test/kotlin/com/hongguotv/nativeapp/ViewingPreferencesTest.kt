@@ -22,6 +22,12 @@ class ViewingPreferencesTest {
         assertTrue(ViewingPreferences.decode(mapOf("seasonAutoplay" to true)).seasonAutoplay)
         assertFalse(ViewingPreferences.decode(mapOf("seasonAutoplay" to "true")).seasonAutoplay)
     }
+
+    @Test fun portraitPlaybackIsOptInAndRequiresABooleanChoice() {
+        assertFalse(ViewingPreferences.decode(emptyMap<String, Any>()).portraitPlayback)
+        assertTrue(ViewingPreferences.decode(mapOf("portraitPlayback" to true)).portraitPlayback)
+        assertFalse(ViewingPreferences.decode(mapOf("portraitPlayback" to "true")).portraitPlayback)
+    }
     @Test fun oldInstallKeepsHomeAndAutoplay() {
         val p = ViewingPreferences.decode(emptyMap<String, Any>())
         assertEquals(0, p.initialTab())
