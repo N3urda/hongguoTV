@@ -23,6 +23,8 @@ class PlaybackAudioRecoveryTest {
 
     private class Fixture {
         var playing = true
+        var playWhenReady = true
+        var state = Player.STATE_READY
         var buffered = 5000L
         var episode = "101"
         var allowed = true
@@ -33,7 +35,8 @@ class PlaybackAudioRecoveryTest {
             when (method.name) {
                 "getApplicationLooper" -> Looper.getMainLooper()
                 "isPlaying" -> playing
-                "getPlaybackState" -> Player.STATE_READY
+                "getPlayWhenReady" -> playWhenReady
+                "getPlaybackState" -> state
                 "getCurrentMediaItem" -> MediaItem.Builder().setMediaId(episode).build()
                 "getTotalBufferedDuration" -> buffered
                 "getCurrentPosition" -> 14_000L
@@ -44,6 +47,18 @@ class PlaybackAudioRecoveryTest {
             }
         } as ExoPlayer
         val listener = PlaybackAudioRecovery(player, enabled = true) { allowed }
+
+        fun buffer() {
+            playing = false
+            state = Player.STATE_BUFFERING
+            buffered = 500
+        }
+
+        fun resume() {
+            playing = true
+            state = Player.STATE_READY
+            buffered = 1500
+        }
     }
 
     @Test fun longBufferedUnderrunResetsAtTheCurrentPositionOnce() {
@@ -58,14 +73,53 @@ class PlaybackAudioRecoveryTest {
         val f = Fixture()
         f.listener.onAudioUnderrun(event(1000), 114660, 650, 910)
         f.playing = false
-        f.listener.onIsPlayingChanged(event(1001), false)
+        f.playWhenReady = false
+        f.listener.onPlayWhenReadyChanged(event(1001), false, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
         shadowOf(Looper.getMainLooper()).idle()
         f.playing = true
+        f.playWhenReady = true
         f.listener.onAudioUnderrun(event(2000), 114660, 650, 910)
         f.listener.onPlaybackParametersChanged(event(2001), PlaybackParameters(1.25f))
         shadowOf(Looper.getMainLooper()).idle()
         f.listener.onAudioUnderrun(event(3000), 114660, 650, 910)
         f.allowed = false
+        shadowOf(Looper.getMainLooper()).idle()
+        assertTrue(f.seeks.isEmpty())
+    }
+
+    @Test fun aLongUnderrunDuringRebufferingIsRecoveredWhenPlaybackResumes() {
+        val f = Fixture()
+        f.buffer()
+        f.listener.onAudioUnderrun(event(1000), 114660, 650, 910)
+        shadowOf(Looper.getMainLooper()).idle()
+        assertTrue(f.seeks.isEmpty())
+
+        f.resume()
+        f.listener.onIsPlayingChanged(event(2500), true)
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(listOf(13_999L), f.seeks)
+    }
+
+    @Test fun rebufferingBeforeThePostedSeekDefersRecoveryUntilReady() {
+        val f = Fixture()
+        f.listener.onAudioUnderrun(event(1000), 114660, 650, 910)
+        f.buffer()
+        f.listener.onIsPlayingChanged(event(1001), false)
+        shadowOf(Looper.getMainLooper()).idle()
+        assertTrue(f.seeks.isEmpty())
+
+        f.resume()
+        f.listener.onIsPlayingChanged(event(2500), true)
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(listOf(13_999L), f.seeks)
+    }
+
+    @Test fun expiredEvidenceIsNotAppliedAfterProlongedBuffering() {
+        val f = Fixture()
+        f.buffer()
+        f.listener.onAudioUnderrun(event(1000), 114660, 650, 910)
+        f.resume()
+        f.listener.onIsPlayingChanged(event(12_000), true)
         shadowOf(Looper.getMainLooper()).idle()
         assertTrue(f.seeks.isEmpty())
     }
