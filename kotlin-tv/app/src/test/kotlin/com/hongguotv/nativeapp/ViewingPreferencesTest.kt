@@ -28,6 +28,12 @@ class ViewingPreferencesTest {
         assertTrue(ViewingPreferences.decode(mapOf("portraitPlayback" to true)).portraitPlayback)
         assertFalse(ViewingPreferences.decode(mapOf("portraitPlayback" to "true")).portraitPlayback)
     }
+
+    @Test fun networkSpeedIsOptInAndRequiresABooleanChoice() {
+        assertFalse(ViewingPreferences.decode(emptyMap<String, Any>()).showNetworkSpeed)
+        assertTrue(ViewingPreferences.decode(mapOf("showNetworkSpeed" to true)).showNetworkSpeed)
+        assertFalse(ViewingPreferences.decode(mapOf("showNetworkSpeed" to "true")).showNetworkSpeed)
+    }
     @Test fun oldInstallKeepsHomeAndAutoplay() {
         val p = ViewingPreferences.decode(emptyMap<String, Any>())
         assertEquals(0, p.initialTab())

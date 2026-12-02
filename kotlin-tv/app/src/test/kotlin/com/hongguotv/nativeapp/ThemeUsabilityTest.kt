@@ -1,7 +1,14 @@
 package com.hongguotv.nativeapp
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.Context
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.view.View
+import android.view.ViewGroup
+import android.widget.CheckBox
 import android.widget.TextView
 import org.junit.Assert.*
 import org.junit.Test
@@ -52,5 +59,56 @@ class ThemeUsabilityTest {
             TvStyle.select(activity, TvStyle.themes.first())
             controller.pause().stop().destroy()
         }
+    }
+
+    @Test fun updateWindowUsesTheApplicationPalette() {
+        val controller = Robolectric.buildActivity(Activity::class.java).setup()
+        val activity = controller.get()
+        val updater = AppUpdater(activity) { false }
+        try {
+            updater.resume()
+            for (palette in TvStyle.themes) {
+                TvStyle.select(activity, palette)
+                updater.show(null)
+                val dialog = ShadowAlertDialog.getLatestAlertDialog()
+                val checkbox = views(dialog.window!!.decorView).filterIsInstance<CheckBox>().single()
+                assertEquals(palette.text, checkbox.currentTextColor)
+                assertEquals(palette.accent, checkbox.buttonTintList!!.getColorForState(
+                    intArrayOf(android.R.attr.state_checked), 0,
+                ))
+                assertEquals(palette.text, dialog.getButton(AlertDialog.BUTTON_POSITIVE).currentTextColor)
+                dialog.dismiss()
+            }
+        } finally {
+            TvStyle.select(activity, TvStyle.themes.first())
+            updater.destroy()
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test fun playbackControlsStayReadableOverTheDarkPlayerInLightTheme() {
+        val controller = Robolectric.buildActivity(Activity::class.java).setup()
+        val activity = controller.get()
+        try {
+            TvStyle.select(activity, TvStyle.themes.single { it.id == "light" })
+            val colors = mutableListOf<Int>()
+            val canvas = object : Canvas() {
+                override fun drawText(text: String, x: Float, y: Float, paint: Paint) {
+                    colors += paint.color
+                }
+            }
+            val speed = PlaybackIconButton(activity, "speed").apply { text = "倍速 1×" }
+            speed.layout(0, 0, 100, 50)
+            speed.draw(canvas)
+            assertEquals(listOf(Color.WHITE), colors)
+        } finally {
+            TvStyle.select(activity, TvStyle.themes.first())
+            controller.pause().stop().destroy()
+        }
+    }
+
+    private fun views(view: View): Sequence<View> = sequence {
+        yield(view)
+        if (view is ViewGroup) for (index in 0 until view.childCount) yieldAll(views(view.getChildAt(index)))
     }
 }

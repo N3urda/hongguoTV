@@ -140,8 +140,9 @@ class PlaybackQueueTest {
             } as ExoPlayer
     }
 
-    private fun fixture(test: (MainActivity, QueuePlayer, Library, OpenedStream) -> Unit) {
+    private fun fixture(attachWindow: Boolean = false, test: (MainActivity, QueuePlayer, Library, OpenedStream) -> Unit) {
         val controller = Robolectric.buildActivity(MainActivity::class.java).create()
+        if (attachWindow) controller.visible()
         val activity = controller.get()
         try {
             val library = get(activity, "library") as Library
@@ -256,7 +257,10 @@ class PlaybackQueueTest {
             assertEquals(true, get(activity, "panel"))
             assertEquals(android.view.View.VISIBLE, clock.visibility)
             assertEquals(1, controls.childCount)
-            assertEquals(6, (controls.getChildAt(0) as LinearLayout).childCount)
+            assertEquals(7, (controls.getChildAt(0) as LinearLayout).childCount)
+            val quality = controls.findViewWithTag<View>("quality")
+            assertEquals(quality.id, controls.findViewWithTag<View>("speed").nextFocusRightId)
+            assertEquals(controls.findViewWithTag<View>("danmaku").id, quality.nextFocusRightId)
             assertEquals(before, fake.player.playWhenReady)
             invoke(activity, "hidePlaybackOverlay")
             assertEquals(android.view.View.GONE, clock.visibility)
@@ -598,17 +602,72 @@ class PlaybackQueueTest {
     }
 
     @Test
-    fun confirmPausesOpensMenuAndItsReleaseCannotClickResume() = fixture { activity, fake, _, _ ->
+    fun confirmPausesOpensMenuAndItsReleaseCannotClickResume() = fixture { activity, fake, library, _ ->
         press(activity, KeyEvent.KEYCODE_DPAD_CENTER, repeats = 5)
         assertFalse(fake.playing)
         assertEquals(true, get(activity, "panel"))
         val controls = get(activity, "controls") as LinearLayout
         val primary = controls.getChildAt(0) as LinearLayout
-        assertEquals(listOf("播放", "选集", "倍速 1×", "弹幕设置", "本集评论", "更多设置"), (0 until primary.childCount).map { (primary.getChildAt(it) as TextView).text.toString() })
+        assertEquals(
+            listOf("播放", "选集", "倍速 1×", "清晰度 ${library.maxQuality}P", "弹幕设置", "本集评论", "更多设置"),
+            (0 until primary.childCount).map { (primary.getChildAt(it) as TextView).text.toString() },
+        )
         assertTrue(primary.getChildAt(0).hasFocus())
         primary.getChildAt(0).performClick()
         assertTrue(fake.playing)
         assertEquals(false, get(activity, "panel"))
+    }
+
+    @Test
+    @Config(qualifiers = "w360dp-h640dp-port-mdpi")
+    fun portraitQualityShortcutOpensThePickerWithoutPausing() = fixture { activity, fake, library, _ ->
+        invoke(activity, "showPanel", true)
+        val controls = get(activity, "controls") as LinearLayout
+        val primary = controls.getChildAt(0) as LinearLayout
+        val secondary = controls.getChildAt(1) as LinearLayout
+        assertEquals(4, primary.childCount)
+        assertEquals(3, secondary.childCount)
+        val quality = primary.findViewWithTag<TextView>("quality")
+        assertEquals("清晰度 ${library.maxQuality}P", quality.contentDescription)
+        assertFalse(quality.isFocusableInTouchMode)
+        assertTrue(quality.performClick())
+        val dialog = org.robolectric.shadows.ShadowDialog.getLatestDialog()
+        val selected = dialog.window!!.decorView.findViewWithTag<View>(
+            "choice-${PlaybackQuality.options.indexOf(library.maxQuality)}",
+        )
+        assertEquals("${library.maxQuality}P，当前已选", selected.contentDescription)
+        assertTrue(fake.playing)
+        dialog.dismiss()
+    }
+
+    @Test
+    fun playbackNetworkSpeedCanBeToggledWithoutLeavingThePlayer() = fixture(attachWindow = true) { activity, fake, library, _ ->
+        val badge = TextView(activity).apply { visibility = View.GONE }
+        set(activity, "playbackNetworkSpeed", badge)
+        press(activity, KeyEvent.KEYCODE_MENU)
+        val controls = get(activity, "controls") as LinearLayout
+        val settings = controls.findViewWithTag<View>("playback-settings")
+        assertTrue(settings.isAttachedToWindow)
+        settings.performClick()
+
+        fun toggle(): View =
+            org.robolectric.shadows.ShadowDialog.getLatestDialog().window!!.decorView.findViewWithTag("choice-12")
+
+        assertFalse(library.showNetworkSpeed)
+        assertEquals("显示网速 关闭", toggle().contentDescription)
+        assertTrue(toggle().performClick())
+        ShadowLooper.idleMainLooper()
+        assertTrue(library.showNetworkSpeed)
+        assertEquals(View.VISIBLE, badge.visibility)
+        assertEquals("网速 —", badge.text.toString())
+
+        assertEquals("显示网速 开启", toggle().contentDescription)
+        assertTrue(toggle().performClick())
+        ShadowLooper.idleMainLooper()
+        assertFalse(library.showNetworkSpeed)
+        assertEquals(View.GONE, badge.visibility)
+        assertTrue(fake.playing)
+        org.robolectric.shadows.ShadowDialog.getLatestDialog().dismiss()
     }
 
     @Test
@@ -743,6 +802,8 @@ class PlaybackQueueTest {
             anchor.performClick()
             val dialog = org.robolectric.shadows.ShadowDialog.getLatestDialog()
             assertTrue(dialog.isShowing)
+            val display = activity.resources.displayMetrics
+            assertEquals(display.widthPixels / 3, dialog.window!!.attributes.width)
             assertEquals("1" to if (index == 0) "101" else "102", requested.poll(5, TimeUnit.SECONDS))
             assertEquals(playing, fake.playing)
             assertTrue(invoke(activity, "playerModalOpen") as Boolean)
@@ -751,6 +812,10 @@ class PlaybackQueueTest {
             assertTrue(anchor.hasFocus())
             assertEquals(playing, fake.playing)
             assertFalse(fake.calls.any { it in listOf("pause", "play", "stop", "setPlayWhenReady") })
+            press(activity, KeyEvent.KEYCODE_BACK)
+            assertEquals(View.GONE, (get(activity, "controls") as View).visibility)
+            assertEquals(View.GONE, (get(activity, "hud") as View).visibility)
+            assertEquals("player", get(activity, "screen"))
         }
     }
 

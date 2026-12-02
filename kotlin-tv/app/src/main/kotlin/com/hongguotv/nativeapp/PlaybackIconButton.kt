@@ -18,7 +18,7 @@ internal class PlaybackIconButton(context: Context, private val action: String) 
     }
     private fun paintFocus() {
         background = TvStyle.shape(context, Color.TRANSPARENT,
-            if (hasFocus()) TvStyle.text else Color.TRANSPARENT, radius = 12)
+            if (hasFocus()) Color.WHITE else Color.TRANSPARENT, radius = 12)
         invalidate()
     }
     override fun onTextChanged(text: CharSequence?, start: Int, lengthBefore: Int, lengthAfter: Int) {
@@ -27,11 +27,11 @@ internal class PlaybackIconButton(context: Context, private val action: String) 
         invalidate()
     }
     override fun onDraw(canvas: Canvas) {
-        if (action == "speed") {
+        if (action == "speed" || action == "quality") {
             val label = text.toString().substringAfterLast(' ')
             val pen = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-                color = TvStyle.text
-                textSize = 24 * resources.displayMetrics.scaledDensity
+                color = Color.WHITE
+                textSize = (if (action == "quality") 18 else 24) * resources.displayMetrics.scaledDensity
                 typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
                 textAlign = android.graphics.Paint.Align.CENTER
             }
@@ -46,7 +46,8 @@ internal class PlaybackIconButton(context: Context, private val action: String) 
             else -> 4
         }
         val size = (28 * resources.displayMetrics.density).toInt()
-        TvGlyph(kind, size, TvStyle.text).apply {
+        // The playback HUD uses a dark scrim in every app theme.
+        TvGlyph(kind, size, Color.WHITE).apply {
             setBounds((width - size) / 2, (height - size) / 2, (width + size) / 2, (height + size) / 2)
             draw(canvas)
         }

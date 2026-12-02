@@ -6,6 +6,7 @@ import android.util.Log
 import com.hongguotv.core.ContentHttpException
 import com.hongguotv.core.ContentRepository
 import com.hongguotv.core.EmptyPlaybackResponseException
+import com.hongguotv.core.PlaybackDeviceRegistrationException
 import com.hongguotv.core.PlaybackDiagnosticException
 import com.hongguotv.core.PlaybackSourceException
 import com.hongguotv.core.PreparedSlot
@@ -17,12 +18,14 @@ import com.hongguotv.core.VideoTracks
 import java.io.IOException
 import java.io.InterruptedIOException
 import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executor
 import java.util.concurrent.FutureTask
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
+import javax.net.ssl.SSLException
 import okhttp3.OkHttpClient
 
 private fun Throwable.isPlaybackTimeout(): Boolean =
@@ -32,7 +35,7 @@ private fun Throwable.isPlaybackTimeout(): Boolean =
 /** 只展示已知错误类别，不把响应正文、媒体地址或查询凭据带到界面和日志。 */
 internal fun playbackFailureSummary(problem: Throwable): String {
     val causes = generateSequence(problem) { it.cause }.take(8).toList()
-    if (causes.any { it is com.hongguotv.core.PlaybackDeviceRegistrationException })
+    if (causes.any { it is PlaybackDeviceRegistrationException })
         return "播放设备注册失败"
     if (causes.any { it is NoPlayableQualityException })
         return "本集没有符合当前清晰度和解码能力的片源，可尝试其他集数或解码方式"
@@ -47,7 +50,7 @@ internal fun playbackFailureSummary(problem: Throwable): String {
             return it
         }
     if (causes.any { it.isPlaybackTimeout() }) return "网络请求超时"
-    if (causes.any { it is java.net.UnknownHostException }) return "无法解析服务器域名"
+    if (causes.any { it is UnknownHostException }) return "无法解析服务器域名"
     if (causes.any { it is java.io.EOFException }) return "视频分段提前断开"
     val known =
         listOf(
@@ -100,6 +103,10 @@ internal fun diagnosticDetail(problem: Throwable): String? =
     diagnosticProblems(problem)
         .mapNotNull { cause ->
             when {
+                cause is PlaybackDeviceRegistrationException ->
+                    if (cause.cause == null) "stage=register result=invalid-response" else "stage=register"
+                cause is UnknownHostException -> "network=dns"
+                cause is SSLException -> "network=tls"
                 cause is java.net.SocketTimeoutException -> when (cause.message) {
                     "播放准备超时" -> "timeout=preparation"
                     "预加载等待超时" -> "timeout=prefetch_wait"

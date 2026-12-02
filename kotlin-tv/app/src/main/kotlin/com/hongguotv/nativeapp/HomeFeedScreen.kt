@@ -790,8 +790,8 @@ internal class HomeFeedScreen(
                         if (recoverTrial && recoverEmptyTrial(error)) return@post
                         failed = true
                         status.visibility = View.VISIBLE
-                        val message =
-                            error.message.orEmpty().replace(Regex("https?://\\S+"), "[地址]").take(90)
+                        val message = networkFailureReason(error)
+                            ?: error.message.orEmpty().replace(Regex("https?://\\S+"), "[地址]").take(90)
                         if (error is NoNewRecommendationsException) {
                             exhaustedCursors += requestedCursor
                             status.text = "推荐接口未返回新作品 · 最近已去重 ${error.rememberedCount} 部\n可稍后换一批，或切换漫剧、真人剧继续发现"

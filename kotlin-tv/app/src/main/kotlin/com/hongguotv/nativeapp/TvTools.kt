@@ -64,22 +64,7 @@ class TvTools(private val activity: Activity) {
             }
         }
         next.show()
-        // Framework dialog labels otherwise retain the fixed dark XML theme.
-        next.findViewById<TextView>(android.R.id.message)?.setTextColor(TvStyle.text)
-        val titleId = activity.resources.getIdentifier("alertTitle", "id", "android")
-        if (titleId != 0) next.findViewById<TextView>(titleId)?.setTextColor(TvStyle.text)
-        listOf(AlertDialog.BUTTON_POSITIVE, AlertDialog.BUTTON_NEGATIVE, AlertDialog.BUTTON_NEUTRAL)
-            .forEach { which ->
-                next.getButton(which)?.apply {
-                    setTextColor(TvStyle.text)
-                    backgroundTintList = android.content.res.ColorStateList(
-                        arrayOf(intArrayOf(android.R.attr.state_focused), intArrayOf()),
-                        intArrayOf(TvStyle.raised, TvStyle.surface),
-                    )
-                }
-            }
-        next.window?.setBackgroundDrawable(TvVisual.panel(activity, modal = true))
-        next.window?.setDimAmount(.6f)
+        TvVisual.styleAlertDialog(next)
     }
 
     internal fun dispatchPhoneKey(event: android.view.KeyEvent): Boolean {

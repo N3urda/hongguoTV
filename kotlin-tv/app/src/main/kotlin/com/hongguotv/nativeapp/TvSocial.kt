@@ -24,6 +24,8 @@ class TvSocial(
 ) {
     private companion object {
         const val DEFAULT_FONT_DP = 24
+        const val MIN_FONT_DP = 12
+        const val MAX_FONT_DP = 40
         const val DEFAULT_TRAVEL_MS = 7000
         const val DEFAULT_OPACITY = 85
         const val DEFAULT_STROKE_DP = 2
@@ -265,17 +267,12 @@ class TvSocial(
             { "显示区域：${it.label}" }) {
             prefs.edit().putString("area", it.preference).apply()
         }
-        numberOption("lanes", 0, listOf(2, 4, 0, MAX_LANES), { lanes ->
-            val density = when (lanes) {
-                2 -> "极少（$lanes 行）"
-                4 -> "少"
-                0 -> "标准（自动）"
-                MAX_LANES -> "多"
-                else -> "自定义 $lanes 行"
-            }
-            "密度：$density"
-        })
-        numberOption("font", DEFAULT_FONT_DP, 16..40 step 4, { "字号：$it" })
+        numberOption("lanes", 0, 0..MAX_LANES, { "行数上限：${if (it > 0) "$it 行" else "自动"}" })
+        cycle(DanmakuDensity.entries, { DanmakuDensity.fromPreference(prefs.getString("density", null)) },
+            { "密度：${it.label}" }) {
+            prefs.edit().putString("density", it.preference).apply()
+        }
+        numberOption("font", DEFAULT_FONT_DP, MIN_FONT_DP..MAX_FONT_DP step 2, { "字号：$it" })
         numberOption("alpha", DEFAULT_OPACITY, 20..100 step 5, { "不透明度：$it%" })
         numberOption("travel", DEFAULT_TRAVEL_MS, listOf(5000, 7000, 9000, 12000, 15000),
             { "滚动时长：${it / 1000} 秒" })
@@ -283,8 +280,6 @@ class TvSocial(
             prefs.edit().putBoolean("avoidOverlap", !prefs.getBoolean("avoidOverlap", true)).apply()
         }
         val advanced = section("更多设置")
-        numberOption("lanes", 0, 0..MAX_LANES step 2,
-            { "精确行数：${if (it > 0) "$it 行" else "自动"}" }, advanced)
         numberOption("lineHeight", DEFAULT_LINE_HEIGHT_TENTHS, 12..20 step 2,
             { "弹幕行高：${it / 10f}×" }, advanced)
         numberOption("stroke", DEFAULT_STROKE_DP, 0..3, { "描边粗细：${if (it == 0) "关" else it}" }, advanced)
@@ -305,8 +300,9 @@ class TvSocial(
             }.distinct().size
             val report = "弹幕诊断 D3\n$timedStatus\n缓存 ${pages.size} 段，去重 $counts 条\n" +
                 (overlay?.diagnostics() ?: "画布尚未创建")
-            android.app.AlertDialog.Builder(activity).setTitle("弹幕读取诊断")
+            val diagnostics = android.app.AlertDialog.Builder(activity).setTitle("弹幕读取诊断")
                 .setMessage(report).setPositiveButton("关闭", null).show()
+            TvVisual.styleAlertDialog(diagnostics)
         })
         body.addView(label("方向键左右调节选项", 14f))
         body.addView(button("关闭") { d.dismiss() })
@@ -316,7 +312,7 @@ class TvSocial(
             if (anchor.isAttachedToWindow) anchor.requestFocus()
         }
         d.show()
-        d.window?.setLayout(dp(440), -2)
+        d.window?.setLayout(minOf(dp(440), activity.resources.displayMetrics.widthPixels), -2)
         body.getChildAt(1).requestFocus()
     }
 
@@ -401,6 +397,7 @@ class TvSocial(
                         .create()
                 expanded.setOnDismissListener { if (card.isAttachedToWindow) card.requestFocus() }
                 expanded.show()
+                TvVisual.styleAlertDialog(expanded)
             }
             list.addView(card, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
         }
@@ -498,14 +495,14 @@ class TvSocial(
             if (anchor.isAttachedToWindow) anchor.requestFocus()
         }
         d.show()
+        val display = activity.resources.displayMetrics
+        val width = if (player() != null && display.widthPixels > display.heightPixels) display.widthPixels / 3
+            else display.widthPixels * 65 / 100
         d.window?.apply {
             setBackgroundDrawableResource(android.R.color.transparent)
             setGravity(Gravity.END)
             setDimAmount(0f)
-            setLayout(
-                minOf(dp(500), (activity.resources.displayMetrics.widthPixels * .65).toInt()),
-                -1,
-            )
+            setLayout(minOf(dp(500), width), -1)
         }
         tabs.getChildAt(0).requestFocus()
         read()
@@ -545,7 +542,7 @@ class TvSocial(
         }
 
         fun updateLayout() {
-            val textSizePx = dp(prefs.getInt("font", DEFAULT_FONT_DP).coerceIn(16, 40))
+            val textSizePx = dp(prefs.getInt("font", DEFAULT_FONT_DP).coerceIn(MIN_FONT_DP, MAX_FONT_DP))
             val strokePx = dp(prefs.getInt("stroke", DEFAULT_STROKE_DP).coerceIn(0, 3))
             val alpha = prefs.getInt("alpha", DEFAULT_OPACITY).coerceIn(20, 100) * 255 / 100
             fill.textSize = textSizePx.toFloat()
@@ -577,6 +574,7 @@ class TvSocial(
                 gapPx = dp(8) + strokePx,
                 merge = prefs.getBoolean("merge", true),
                 allowOverlap = !prefs.getBoolean("avoidOverlap", true),
+                density = DanmakuDensity.fromPreference(prefs.getString("density", null)),
                 measureText = fill::measureText,
             )
             invalidate()

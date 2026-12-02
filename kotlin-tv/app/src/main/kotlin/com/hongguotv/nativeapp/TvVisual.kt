@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 package com.hongguotv.nativeapp
 
+import android.app.AlertDialog
 import android.content.Context
+import android.content.res.ColorStateList
 import android.graphics.*
 import android.graphics.drawable.Drawable
 import android.text.TextUtils
@@ -19,6 +21,25 @@ internal object TvVisual {
         context, TvStyle.surface,
         if (modal) TvStyle.outline else Color.TRANSPARENT, radius = 10,
     )
+
+    fun styleAlertDialog(dialog: AlertDialog) {
+        val context = dialog.context
+        dialog.findViewById<TextView>(android.R.id.message)?.setTextColor(TvStyle.text)
+        val titleId = context.resources.getIdentifier("alertTitle", "id", "android")
+        if (titleId != 0) dialog.findViewById<TextView>(titleId)?.setTextColor(TvStyle.text)
+        val buttonBackground = ColorStateList(
+            arrayOf(intArrayOf(android.R.attr.state_focused), intArrayOf()),
+            intArrayOf(TvStyle.raised, TvStyle.surface),
+        )
+        for (which in listOf(AlertDialog.BUTTON_POSITIVE, AlertDialog.BUTTON_NEGATIVE, AlertDialog.BUTTON_NEUTRAL)) {
+            dialog.getButton(which)?.apply {
+                setTextColor(TvStyle.text)
+                backgroundTintList = buttonBackground
+            }
+        }
+        dialog.window?.setBackgroundDrawable(panel(context, modal = true))
+        dialog.window?.setDimAmount(.6f)
+    }
 
     fun row(context: Context, focused: Boolean, selected: Boolean = false, category: Boolean = false): Drawable =
         TvStyle.shape(context,

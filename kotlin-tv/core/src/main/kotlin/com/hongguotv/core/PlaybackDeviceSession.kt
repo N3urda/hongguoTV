@@ -5,10 +5,7 @@ import java.io.IOException
 import java.io.InterruptedIOException
 import java.util.UUID
 import okhttp3.CookieJar
-import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
 
 class PlaybackDeviceRegistrationException(cause: Throwable? = null) :
     IOException("播放设备注册失败，请稍后重试", cause)
@@ -16,17 +13,13 @@ class PlaybackDeviceRegistrationException(cause: Throwable? = null) :
 /** Anonymous playback identity. Register once, then keep the same identity across repositories. */
 class PlaybackDeviceSession(
     private val register: (OkHttpClient) -> DeviceRegister.Registered? = { http ->
-        val body = DeviceRegister.payload(VendorConstants.device)
-        val request = Request.Builder().url(DeviceRegister.url())
-        DeviceRegister.headers(body, VendorConstants.device).forEach { (key, value) ->
-            request.header(key, value)
-        }
-        request.post(body.toRequestBody("application/octet-stream".toMediaType()))
+        val request = DeviceRegister.request(VendorConstants.device)
         // Registration has no account cookies. Cancellation belongs to the requesting work scope.
         val transport = http.newBuilder().cookieJar(CookieJar.NO_COOKIES).build()
-        RequestScope.execute(transport.newCall(request.build())) { response ->
-            val text = try { cloudResponse(response) } catch (_: EmptyAccountResponseException) {
-                throw EmptyPlaybackResponseException("stage=register")
+        RequestScope.execute(transport.newCall(request)) { response ->
+            if (!response.isSuccessful) throw ContentHttpException(response.code)
+            val text = try { cloudResponse(response) } catch (empty: EmptyAccountResponseException) {
+                throw EmptyPlaybackResponseException("register-empty ${empty.detail}")
             }
             DeviceRegister.parse(text, response.headers("Set-Cookie"))
         }
@@ -96,10 +89,10 @@ class PlaybackDeviceSession(
 
     @Synchronized
     internal fun profile(http: OkHttpClient): Profile {
+        RequestScope.ensureActive()
         ready?.let {
             return it
         }
-        if (Thread.currentThread().isInterrupted) throw InterruptedIOException("播放请求已取消")
         return toProfile(registerDevice(http)).also { ready = it }
     }
 
@@ -167,14 +160,15 @@ class PlaybackDeviceSession(
     private fun registerDevice(http: OkHttpClient): DeviceRegister.Registered {
         val device =
             try {
-                register(http) ?: throw PlaybackDeviceRegistrationException()
+                register(http)
             } catch (error: InterruptedIOException) {
                 throw error
             } catch (error: IOException) {
+                RequestScope.ensureActive()
                 throw PlaybackDeviceRegistrationException(error)
             }
-        if (!validDevice(device)) throw PlaybackDeviceRegistrationException()
-        if (Thread.currentThread().isInterrupted) throw InterruptedIOException("播放请求已取消")
+        RequestScope.ensureActive()
+        if (device == null || !validDevice(device)) throw PlaybackDeviceRegistrationException()
         return device
     }
 

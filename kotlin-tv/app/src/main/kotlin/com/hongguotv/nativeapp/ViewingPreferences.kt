@@ -20,6 +20,7 @@ internal data class ViewingPreferences(
     val portraitPlayback: Boolean = false,
     val playbackRoute: PlaybackRouteTag = PlaybackRouteTag.AUTO,
     val seriesAutoplay: Boolean = false,
+    val showNetworkSpeed: Boolean = false,
 ) {
     fun initialTab(): Int = startupPage
     companion object {
@@ -40,6 +41,7 @@ internal data class ViewingPreferences(
                 values["portraitPlayback"] as? Boolean ?: false,
                 route,
                 values["seriesAutoplay"] as? Boolean ?: false,
+                values["showNetworkSpeed"] as? Boolean ?: false,
             )
         }
     }

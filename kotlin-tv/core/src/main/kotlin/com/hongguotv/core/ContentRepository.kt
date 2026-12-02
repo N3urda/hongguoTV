@@ -1105,15 +1105,20 @@ constructor(
             return tabVideoModel(id, profile, trace, firstTransport, strict = true, mobileV5 = true, host = firstHost) to firstHost
         } catch (first: IOException) {
             RequestScope.ensureActive()
-            if (!modelTimedOut(first) || System.nanoTime() >= deadline) throw first
+            val firstTimedOut = modelTimedOut(first)
+            if (!firstTimedOut && first !is EmptyPlaybackResponseException) throw first
+            if (System.nanoTime() >= deadline) {
+                if (firstTimedOut) throw first
+                throw InterruptedIOException("deadline reached").apply { addSuppressed(first) }
+            }
             val alternateHost = PlayRetryPlan.host(1)
             val model = try {
                 tabVideoModel(id, profile, trace, transport, strict = true, mobileV5 = true, host = alternateHost)
             } catch (alternate: IOException) {
                 RequestScope.ensureActive()
-                if (alternate is ContentHttpException || alternate is PlaybackSourceException ||
+                if (!firstTimedOut || alternate is ContentHttpException || alternate is PlaybackSourceException ||
                     alternate is PlaybackServiceBackoffException) {
-                    alternate.addSuppressed(first)
+                    if (first !== alternate) alternate.addSuppressed(first)
                     throw alternate
                 }
                 // The first host timed out, so another transport error or an empty reply cannot
@@ -1121,7 +1126,8 @@ constructor(
                 if (alternate !== first) first.addSuppressed(alternate)
                 throw first
             }
-            return (model ?: throw first) to alternateHost
+            if (model == null && firstTimedOut) throw first
+            return model to alternateHost
         }
     }
 

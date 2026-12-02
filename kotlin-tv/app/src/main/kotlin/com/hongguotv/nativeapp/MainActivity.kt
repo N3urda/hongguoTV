@@ -14,6 +14,7 @@ import android.graphics.drawable.GradientDrawable
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
+import android.net.TrafficStats
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -519,7 +520,10 @@ class MainActivity : Activity() {
         panel || playError || recoveryDisplayActive ||
             (controls.visibility == View.VISIBLE && controls.childCount > 0)
 
+    private var playbackStatus: LinearLayout? = null
     private var playbackClock: TextClock? = null
+    private var playbackNetworkSpeed: TextView? = null
+    private val networkSpeed = PlaybackNetworkSpeed()
     private var transportPlay: TextView? = null
     private var sleepButton: TextView? = null
     private var relayDialog: AlertDialog? = null
@@ -547,6 +551,7 @@ class MainActivity : Activity() {
                     maybePrepareSeries()
                     updateSeasonBanner()
                     val now = android.os.SystemClock.elapsedRealtime()
+                    updatePlaybackNetworkSpeed(now)
                     if (android.util.Log.isLoggable("HGPlayback", android.util.Log.DEBUG) && now - lastPlaybackDiagnosticAt >= 1000) {
                         player?.let { p ->
                             val video = p.videoDecoderCounters?.also { it.ensureUpdated() }
@@ -952,12 +957,10 @@ class MainActivity : Activity() {
     }
 
     private fun error(parent: LinearLayout, problem: Throwable, retry: () -> Unit) {
-        message(parent, "暂时无法加载，请检查网络后重试。")
-        val detail =
-            if (problem is java.net.UnknownHostException) "无法连接内容网站"
-            else if (problem is java.net.SocketTimeoutException) "连接超时"
-            else problem.message.orEmpty().replace(Regex("https?://\\S+"), "[地址]").take(160)
-        parent.addView(text(detail, 13f, muted))
+        message(parent, "暂时无法加载，请稍后重试。")
+        val detail = networkFailureReason(problem)
+            ?: problem.message.orEmpty().replace(Regex("https?://\\S+"), "[地址]").take(160)
+        if (detail.isNotBlank()) parent.addView(text(detail, 13f, muted))
         addButton(parent, "重试", onClick = retry).requestFocus()
     }
 
@@ -2491,6 +2494,7 @@ class MainActivity : Activity() {
                     lateinit var route: TextView
                     route = setting("播放线路  ·  ${library.playbackRoute.label}") { showRoutePicker(route, false) }
                     toggle("常驻播放进度", library.alwaysShowProgress) { library.alwaysShowProgress = it }
+                    toggle("显示网速", library.showNetworkSpeed) { library.showNetworkSpeed = it }
                     toggle("自动连播", library.autoNext) { library.autoNext = it }
                     toggle("跨季自动连播（需开启自动连播）", library.seasonAutoplay) { library.seasonAutoplay = it }
                     toggle("看完整部后自动接相关剧单下一部（需开启自动连播）", library.seriesAutoplay) { library.seriesAutoplay = it }
@@ -3165,16 +3169,24 @@ class MainActivity : Activity() {
             }
             root.addView(seekHint, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
             social.attach(root)
-            playbackClock = TextClock(this).apply {
-                format12Hour = "HH:mm"
-                format24Hour = "HH:mm"
-                textSize = 18f
-                setTextColor(Color.WHITE)
-                setPadding(dp(10), dp(5), dp(10), dp(5))
-                background = rounded(Color.argb(150, 11, 15, 21))
-                isFocusable = false
-            }.also { clock ->
-                root.addView(clock, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END))
+            playbackStatus = column().apply {
+                gravity = Gravity.END
+                playbackClock = TextClock(this@MainActivity).apply {
+                    format12Hour = "HH:mm"
+                    format24Hour = "HH:mm"
+                    textSize = 18f
+                    setTextColor(Color.WHITE)
+                    setPadding(dp(10), dp(5), dp(10), dp(5))
+                    background = rounded(Color.argb(150, 11, 15, 21))
+                    isFocusable = false
+                }.also { addView(it, lp(-2, -2)) }
+                playbackNetworkSpeed = text("网速 —", 14f, Color.WHITE).apply {
+                    setPadding(dp(10), dp(5), dp(10), dp(5))
+                    background = rounded(Color.argb(150, 11, 15, 21))
+                    visibility = View.GONE
+                }.also { addView(it, lp(-2, -2)) }
+            }.also { status ->
+                root.addView(status, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END))
             }
             hud =
                 column().apply {
@@ -3235,6 +3247,7 @@ class MainActivity : Activity() {
         main.removeCallbacks(hideHud)
         hud.visibility = if (hideAutoplayOverlay) View.GONE else View.VISIBLE
         updateClock()
+        updatePlaybackNetworkSpeed(android.os.SystemClock.elapsedRealtime())
         controls.removeAllViews()
         controls.visibility = if (recoveryDisplayActive) View.VISIBLE else View.GONE
         if (recoveryDisplayActive) {
@@ -4423,11 +4436,11 @@ class MainActivity : Activity() {
         val side = dp(widthDp() * .05f)
         val bottom = (resources.displayMetrics.heightPixels * .05f).toInt()
         hud.setPadding(side, dp(20), side, bottom)
-        playbackClock?.let { clock ->
-            val params = clock.layoutParams as FrameLayout.LayoutParams
+        playbackStatus?.let { status ->
+            val params = status.layoutParams as FrameLayout.LayoutParams
             params.topMargin = bottom
             params.rightMargin = side
-            clock.layoutParams = params
+            status.layoutParams = params
         }
     }
 
@@ -4618,6 +4631,21 @@ class MainActivity : Activity() {
     private fun updateClock() {
         playbackClock?.visibility = if (screen == "player" && library.clockMode != 0 &&
             (library.clockMode == 2 || hud.visibility == View.VISIBLE)) View.VISIBLE else View.GONE
+    }
+
+    private fun updatePlaybackNetworkSpeed(now: Long) {
+        val label = playbackNetworkSpeed ?: return
+        if (!library.showNetworkSpeed) {
+            if (label.visibility != View.GONE) {
+                label.visibility = View.GONE
+                networkSpeed.reset()
+            }
+            return
+        }
+        label.visibility = View.VISIBLE
+        networkSpeed.sample(now) { TrafficStats.getUidRxBytes(android.os.Process.myUid()) }?.let {
+            if (label.text != it) label.text = it
+        }
     }
 
     private fun showHud() {
@@ -4936,8 +4964,8 @@ class MainActivity : Activity() {
         val primary = row()
         controls.addView(primary)
         val rows = mutableListOf(primary)
-        val portrait = resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT
-        val secondary = if (portrait) {
+        val compact = resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT || widthDp() < 640
+        val secondary = if (compact) {
             row().also {
                 controls.addView(it)
                 rows += it
@@ -4950,7 +4978,7 @@ class MainActivity : Activity() {
                 // Focusable-in-touch-mode views can spend the first tap acquiring focus.
                 if (touch) isFocusableInTouchMode = false
                 setOnClickListener { action() }
-                val params = if (portrait) lp(0, dp(52)).apply { weight = 1f }
+                val params = if (compact) lp(0, dp(52)).apply { weight = 1f }
                     else lp(dp(64), dp(52)).apply { rightMargin = dp(16) }
                 row.addView(this, params)
             }
@@ -4964,6 +4992,8 @@ class MainActivity : Activity() {
         episodes = item(primary, "选集", "episodes") { showEpisodePanel(episodes) }
         lateinit var speed: TextView
         speed = item(primary, "倍速 ${PlaybackSpeed.label(library.playbackSpeed)}", "speed") { showSpeedPicker(speed) }
+        lateinit var qualityButton: TextView
+        qualityButton = item(primary, "清晰度 ${library.maxQuality}P", "quality") { showQualityPicker(qualityButton, true) }
         lateinit var danmaku: TextView
         danmaku = item(secondary, "弹幕设置", "danmaku") { social.settings(danmaku) }
         lateinit var comments: TextView
@@ -5000,7 +5030,7 @@ class MainActivity : Activity() {
                 val button = seasonal.getChildAt(i) as TextView
                 button.setSingleLine(true)
                 button.ellipsize = TextUtils.TruncateAt.END
-                if (portrait) {
+                if (compact) {
                     button.layoutParams = (button.layoutParams as LinearLayout.LayoutParams).apply {
                         width = 0
                         weight = 1f
@@ -5032,6 +5062,7 @@ class MainActivity : Activity() {
             "播放信息",
             "自动降低清晰度 ${if (library.autoQualityDowngrade) "开启" else "关闭"}",
             "播放方向 ${if (library.portraitPlayback) "竖屏" else "横屏"}",
+            "显示网速 ${if (library.showNetworkSpeed) "开启" else "关闭"}",
         ), anchor, { choice ->
             main.post {
                 if (screen == "player" && anchor.isAttachedToWindow) when (choice) {
@@ -5048,6 +5079,11 @@ class MainActivity : Activity() {
                     11 -> {
                         library.portraitPlayback = !library.portraitPlayback
                         applyPlaybackOrientation()
+                    }
+                    12 -> {
+                        library.showNetworkSpeed = !library.showNetworkSpeed
+                        updatePlaybackNetworkSpeed(android.os.SystemClock.elapsedRealtime())
+                        showPlaybackSettings(anchor)
                     }
                     9 -> {
                         val format = if (playbackReady) player?.videoFormat else null
@@ -5441,6 +5477,11 @@ class MainActivity : Activity() {
         playerView = null
         seekHint = null
         persistentBar = null
+        playbackStatus?.visibility = View.GONE
+        playbackStatus = null
+        playbackClock = null
+        playbackNetworkSpeed = null
+        networkSpeed.reset()
         player = null
         video?.close()
         video = null
@@ -5514,7 +5555,9 @@ class MainActivity : Activity() {
         when (screen) {
             "player" ->
                 if (episodePanel != null) episodePanel?.dismiss()
-                else if (panel && !playError) hidePanel()
+                else if (panel && !playError) {
+                    if (waitingForFirstFrame) hidePanel() else hidePlaybackOverlay()
+                }
                 else if (homePlayback || phonePlayback) returnToDetail(forceDetail = true)
                 else if (waitingForFirstFrame) returnToDetail()
                 else if (hud.visibility == View.VISIBLE && !playError) hidePlaybackOverlay()
@@ -5745,6 +5788,7 @@ class MainActivity : Activity() {
         homeFeed?.pause()
         foreground = false
         main.removeCallbacks(tick)
+        networkSpeed.reset()
         cancelRecovery()
         cancelPrefetch()
         mediaSession.deactivate()

@@ -4,13 +4,13 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.content.pm.PackageManager
 import android.view.View
+import android.widget.TextView
 import com.hongguotv.core.AppUpdate
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
-import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowAlertDialog
 
@@ -34,9 +34,11 @@ class UpdateOptionsTest {
             assertEquals(View.VISIBLE, more.visibility)
             more.performClick()
             val options = ShadowAlertDialog.getLatestAlertDialog()
-            val labels = shadowOf(options).items.map { it.toString() }
+            val list = options.listView
+            val labels = (0 until list.count).map { list.adapter.getItem(it).toString() }
             assertTrue(labels.containsAll(listOf("系统兼容安装", "常规安装", "保存安装包到下载目录")))
             assertEquals(android.os.Build.VERSION.SDK_INT < 24, "旧版文件安装" in labels)
+            assertEquals(TvStyle.text, (list.adapter.getView(0, null, list) as TextView).currentTextColor)
             options.dismiss()
             updater.onStoragePermissionResult(AppUpdater.EXPORT_PERMISSION, intArrayOf(PackageManager.PERMISSION_DENIED))
             assertEquals("安装新版", main.getButton(AlertDialog.BUTTON_POSITIVE).text)

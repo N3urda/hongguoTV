@@ -360,15 +360,7 @@ internal class ContinuousCatalogView(
 
     fun fail(problem: Throwable? = null) {
         if (closed) return
-        failureReason =
-            when (problem) {
-                is com.hongguotv.core.ContentHttpException -> "（HTTP ${problem.statusCode}）"
-                is java.net.SocketTimeoutException -> "（连接超时）"
-                is java.net.UnknownHostException -> "（无法连接网站）"
-                is java.net.SocketException -> "（网络连接中断）"
-                null -> ""
-                else -> "（响应异常）"
-            }
+        failureReason = problem?.let { "（${networkFailureReason(it) ?: "响应异常"}）" }.orEmpty()
         busy = false
         failed = true
         navigating = false

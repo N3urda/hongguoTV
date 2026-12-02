@@ -192,7 +192,7 @@ class MobilePlaybackTest {
         assertEquals(listOf("POST"), requests.map { it.method })
     }
 
-    @Test fun bothEmptyModelsRetainResponseDiagnosticsForRecovery() {
+    @Test fun emptyModelsRetainResponseDiagnosticsForRecovery() {
         val requests = mutableListOf<Request>()
         val repository = repositoryWithModels("", "", requests)
 
@@ -205,8 +205,8 @@ class MobilePlaybackTest {
         val primary = error.suppressed.filterIsInstance<EmptyPlaybackResponseException>().single()
         assertEquals("mobile-model=200/0B", (primary.suppressed.single() as PlaybackDiagnosticException).detail)
         val tab = error.suppressed.filterIsInstance<PlaybackDiagnosticException>().single()
-        assertTrue(tab.detail.startsWith("video-tab-empty ") && tab.detail.contains("200/0B"))
-        assertEquals(listOf("POST", "GET"), requests.map { it.method })
+        assertEquals("video-tab-empty G:b=200/0B/h1 G:hl=200/0B/h1", tab.detail)
+        assertEquals(listOf("POST", "GET", "GET"), requests.map { it.method })
     }
 
     @Test fun emptyPrimaryDefersBackgroundWorkAcrossRepositoriesUntilRecoveryOrExpiry() {
@@ -273,7 +273,7 @@ class MobilePlaybackTest {
         assertTrue(deadlines[1].second in 1L until java.util.concurrent.TimeUnit.SECONDS.toNanos(6))
     }
 
-    @Test fun fixedRouteDoesNotSwitchHostsAfterATabTimeout() {
+    @Test fun fixedRouteDoesNotSwitchHostsWhenTabIsEmptyOrTimesOut() {
         val requests = mutableListOf<Request>()
         val timeout = java.io.InterruptedIOException("deadline reached")
         val session = PlaybackDeviceSession { DeviceRegister.Registered("123456", "654321") }
@@ -289,6 +289,11 @@ class MobilePlaybackTest {
             assertEquals(listOf(PlayRetryPlan.host(2), PlayRetryPlan.host(2)), requests.map { it.url.host })
             assertEquals(false, session.routeHealthy(PlaybackRouteTag.LF))
             assertNull(session.routeHealthy(PlaybackRouteTag.HL))
+
+            requests.clear()
+            val empty = repositoryWithModels("", tab = "", requests = requests, session = session, alternateTab = model())
+            assertThrows(EmptyPlaybackResponseException::class.java) { empty.streamLadderWithCompatibility("123") }
+            assertEquals(listOf(PlayRetryPlan.host(2), PlayRetryPlan.host(2)), requests.map { it.url.host })
         } finally {
             PlaybackRoutePreference.pinned = previous
         }
@@ -319,6 +324,17 @@ class MobilePlaybackTest {
             repository.streamLadderWithCompatibility("123")
         }
 
+        assertEquals(listOf("POST", "GET"), requests.map { it.method })
+    }
+
+    @Test fun firstTabWithRetryAfterDoesNotTryAnAlternateHost() {
+        val requests = mutableListOf<Request>()
+        val repository = repositoryWithModels("", tab = "", requests = requests,
+            tabRetryAfter = "30", alternateTab = model())
+
+        assertThrows(PlaybackServiceBackoffException::class.java) {
+            repository.streamLadderWithCompatibility("123")
+        }
         assertEquals(listOf("POST", "GET"), requests.map { it.method })
     }
 
@@ -408,6 +424,7 @@ class MobilePlaybackTest {
         tab: String = model(),
         requests: MutableList<Request>,
         retryAfter: String? = null,
+        tabRetryAfter: String? = null,
         session: PlaybackDeviceSession = PlaybackDeviceSession { DeviceRegister.Registered("123456", "654321") },
         clock: () -> Long = System::currentTimeMillis,
         tabFailure: IOException? = null,
@@ -431,7 +448,7 @@ class MobilePlaybackTest {
             }
             Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
                 .code(200).message("OK").body(body.toResponseBody()).apply {
-                    retryAfter?.let { header("Retry-After", it) }
+                    (if (request.method == "GET") tabRetryAfter else retryAfter)?.let { header("Retry-After", it) }
                 }.build()
         }.build()
         return ContentRepository(http = client, clock = clock, playbackSession = session)
