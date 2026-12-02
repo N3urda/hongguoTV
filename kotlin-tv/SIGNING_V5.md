@@ -190,6 +190,22 @@ works. Require the final `PASS real AUTO, real LF after forced empty predecessor
 result, not adb's exit status. Empty responses and explicit upstream rejection
 remain failures; this test does not substitute cached models to make LF pass.
 
+### Issue #179: single-model candidate and unresolved fresh sessions
+
+The 2026-12-02 follow-up uses the 74732 profile and
+`POST /novel/player/video_model/v1/`, with a flat gzip JSON payload containing the
+episode ID, device level 4, platform 1024 and source 4. It accepts the direct
+`data.video_model` object or JSON string. Existing batch response parsing and
+the separately selected legacy protocol remain available.
+
+Controlled research observed successful single-model responses with the Kotlin
+signer on an independently initialized anonymous session while batch requests
+were empty. This does not establish that newly registered application sessions
+work. The candidate's latest isolated TV run still returned HTTP 200/0B on all
+routes and failed all four playback scenarios, including the episode changes.
+It is a manual-install preview, not a verified resolution of #179. No captured
+identity, SDK library or research output is included in the release source or APK.
+
 ### Default playback acceptance
 
 Build `:app:assembleDebug :app:assembleDebugAndroidTest`, install the debug app
