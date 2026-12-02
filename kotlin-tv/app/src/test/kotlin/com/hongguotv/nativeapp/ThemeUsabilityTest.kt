@@ -3,6 +3,9 @@ package com.hongguotv.nativeapp
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Context
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
 import android.view.View
 import android.view.ViewGroup
 import android.widget.CheckBox
@@ -79,6 +82,27 @@ class ThemeUsabilityTest {
         } finally {
             TvStyle.select(activity, TvStyle.themes.first())
             updater.destroy()
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test fun playbackControlsStayReadableOverTheDarkPlayerInLightTheme() {
+        val controller = Robolectric.buildActivity(Activity::class.java).setup()
+        val activity = controller.get()
+        try {
+            TvStyle.select(activity, TvStyle.themes.single { it.id == "light" })
+            val colors = mutableListOf<Int>()
+            val canvas = object : Canvas() {
+                override fun drawText(text: String, x: Float, y: Float, paint: Paint) {
+                    colors += paint.color
+                }
+            }
+            val speed = PlaybackIconButton(activity, "speed").apply { text = "倍速 1×" }
+            speed.layout(0, 0, 100, 50)
+            speed.draw(canvas)
+            assertEquals(listOf(Color.WHITE), colors)
+        } finally {
+            TvStyle.select(activity, TvStyle.themes.first())
             controller.pause().stop().destroy()
         }
     }
