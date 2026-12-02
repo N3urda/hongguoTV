@@ -743,6 +743,8 @@ class PlaybackQueueTest {
             anchor.performClick()
             val dialog = org.robolectric.shadows.ShadowDialog.getLatestDialog()
             assertTrue(dialog.isShowing)
+            val display = activity.resources.displayMetrics
+            assertEquals(display.widthPixels / 3, dialog.window!!.attributes.width)
             assertEquals("1" to if (index == 0) "101" else "102", requested.poll(5, TimeUnit.SECONDS))
             assertEquals(playing, fake.playing)
             assertTrue(invoke(activity, "playerModalOpen") as Boolean)
@@ -751,6 +753,10 @@ class PlaybackQueueTest {
             assertTrue(anchor.hasFocus())
             assertEquals(playing, fake.playing)
             assertFalse(fake.calls.any { it in listOf("pause", "play", "stop", "setPlayWhenReady") })
+            press(activity, KeyEvent.KEYCODE_BACK)
+            assertEquals(View.GONE, (get(activity, "controls") as View).visibility)
+            assertEquals(View.GONE, (get(activity, "hud") as View).visibility)
+            assertEquals("player", get(activity, "screen"))
         }
     }
 

@@ -5512,7 +5512,9 @@ class MainActivity : Activity() {
         when (screen) {
             "player" ->
                 if (episodePanel != null) episodePanel?.dismiss()
-                else if (panel && !playError) hidePanel()
+                else if (panel && !playError) {
+                    if (waitingForFirstFrame) hidePanel() else hidePlaybackOverlay()
+                }
                 else if (homePlayback || phonePlayback) returnToDetail(forceDetail = true)
                 else if (waitingForFirstFrame) returnToDetail()
                 else if (hud.visibility == View.VISIBLE && !playError) hidePlaybackOverlay()

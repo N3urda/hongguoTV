@@ -185,6 +185,11 @@ class AppUpdater(
         body.addView(
             CheckBox(activity).apply {
                 text = "自动检查并下载更新"
+                setTextColor(TvStyle.text)
+                buttonTintList = android.content.res.ColorStateList(
+                    arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+                    intArrayOf(TvStyle.accent, TvStyle.outline),
+                )
                 isChecked = auto
                 setOnCheckedChangeListener { _, enabled ->
                     preferences.edit().putBoolean("automatic", enabled).apply()
@@ -221,6 +226,7 @@ class AppUpdater(
             if (from?.isAttachedToWindow == true) from.requestFocus()
         }
         next.show()
+        TvVisual.styleAlertDialog(next)
         next.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
             when {
                 ready -> install()
@@ -469,8 +475,12 @@ class AppUpdater(
         if (busy || !active || !ready) return
         val labels = mutableListOf("系统兼容安装", "常规安装", "保存安装包到下载目录")
         if (Build.VERSION.SDK_INT < 24) labels.add("旧版文件安装")
+        val items = object : android.widget.ArrayAdapter<String>(activity, android.R.layout.simple_list_item_1, labels) {
+            override fun getView(position: Int, convertView: View?, parent: android.view.ViewGroup): View =
+                (super.getView(position, convertView, parent) as TextView).apply { setTextColor(TvStyle.text) }
+        }
         val next = AlertDialog.Builder(activity).setTitle("安装方式 / 保存安装包")
-            .setItems(labels.toTypedArray()) { _, index ->
+            .setAdapter(items) { _, index ->
                 when (index) {
                     0 -> install(useSession = true)
                     1 -> install(useSession = false)
@@ -481,6 +491,7 @@ class AppUpdater(
         optionsDialog = next
         next.setOnDismissListener { if (optionsDialog === next) optionsDialog = null }
         next.show()
+        TvVisual.styleAlertDialog(next)
     }
 
     internal fun onStoragePermissionResult(requestCode: Int, results: IntArray) {
