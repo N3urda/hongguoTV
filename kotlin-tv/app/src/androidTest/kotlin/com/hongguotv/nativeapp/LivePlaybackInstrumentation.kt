@@ -19,6 +19,7 @@ class LivePlaybackInstrumentation : Instrumentation() {
     private var audioProbeArgs: Bundle? = null
     private var issue102Samples = false
     private var issue144Samples = false
+    private var issue179Samples = false
     private var decoderStability = false
     private var lowMemoryProfile = false
     private var hevcRecovery = false
@@ -28,6 +29,7 @@ class LivePlaybackInstrumentation : Instrumentation() {
         if (arguments?.getString("audioProbe") == "true") audioProbeArgs = arguments
         issue102Samples = arguments?.getString("issue102Samples") == "true"
         issue144Samples = arguments?.getString("issue144Samples") == "true"
+        issue179Samples = arguments?.getString("issue179Samples") == "true"
         decoderStability = arguments?.getString("decoderStability") == "true"
         lowMemoryProfile = arguments?.getString("lowMemoryProfile") == "true"
         hevcRecovery = arguments?.getString("hevcRecovery") == "true"
@@ -41,6 +43,7 @@ class LivePlaybackInstrumentation : Instrumentation() {
         audioProbeArgs?.let { AudioPlaybackAcceptance.run(this, it); return }
         if (decoderStability) { DecoderStabilityAcceptance.run(this, lowMemoryProfile, hevcRecovery, softwareOverload); return }
         if (issue144Samples) { Issue144DirectoryAcceptance.run(this); return }
+        if (issue179Samples) { Issue179PlaybackAcceptance.run(this); return }
         if (issue102Samples) { Issue102PlaybackAcceptance.run(this); return }
         val result = Bundle()
         var activity: MainActivity? = null

@@ -24,7 +24,7 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [26])
 class PlaybackSourceRecoveryTest {
-    private val emptyModelRound = listOf("primary", "backup", "backup", "backup")
+    private val emptyModelRound = listOf("primary", "backup", "backup", "backup", "primary")
 
     private class Fixture {
         private val mp4 = ByteBuffer.allocate(16)
@@ -84,7 +84,7 @@ class PlaybackSourceRecoveryTest {
             primaryEmpty = true
         }
 
-        fun assertWarmRecoveryRequests(modelAttempts: Int = 2, backupAttempts: Int = 6) {
+        fun assertWarmRecoveryRequests(modelAttempts: Int = 4, backupAttempts: Int = 6) {
             assertEquals("primary", requests.first())
             assertEquals(mapOf("primary" to modelAttempts, "backup" to backupAttempts, "cdn" to 1), requests.groupingBy { it }.eachCount())
         }
