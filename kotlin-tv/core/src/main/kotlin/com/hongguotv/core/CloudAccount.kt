@@ -105,13 +105,7 @@ data class CloudReservation(
 
 class CloudAccountClient(private val http: OkHttpClient) {
     fun registerDevice(): DeviceRegister.Registered? {
-        val body = DeviceRegister.payload(VendorConstants.device)
-        val request = Request.Builder().url(DeviceRegister.url())
-        DeviceRegister.headers(body, VendorConstants.device).forEach { (k, v) ->
-            request.header(k, v)
-        }
-        request.post(body.toRequestBody("application/octet-stream".toMediaType()))
-        return http.newCall(request.build()).execute().use {
+        return http.newCall(DeviceRegister.request(VendorConstants.device)).execute().use {
             DeviceRegister.parse(cloudResponse(it), it.headers("Set-Cookie"))
         }
     }

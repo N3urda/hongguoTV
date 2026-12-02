@@ -5,6 +5,9 @@ package com.hongguotv.core
 import java.io.ByteArrayOutputStream
 import java.util.UUID
 import java.util.zip.GZIPOutputStream
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 
 /**
  * 设备注册（`POST /service/2/device_register/`）。
@@ -46,6 +49,7 @@ object DeviceRegister {
     /** 注册接口的域名。`is.snssdk.com` 与 `log5-applog-lf` 等价，抓包里两个都在用。 */
     private const val HOST = "https://log5-applog-lf.fqnovel.com"
     private const val PATH = "/service/2/device_register/"
+    private const val CONTENT_TYPE = "application/octet-stream;tt-data=a"
     private const val QUERY =
         "?tt_data=a&cronet_version=8d40f833_2026-03-03&ttnet_version=4.2.243.31-douyin&use_store_region_cookie=1"
     /** ttEncrypt 的固定前缀（`libEncryptor.so` 的魔数）。 */
@@ -186,7 +190,7 @@ object DeviceRegister {
         linkedMapOf(
             "User-Agent" to
                 (device["user_agent"]?.takeIf { it.isNotBlank() } ?: VendorConstants.APP_UA),
-            "Content-Type" to "application/octet-stream;tt-data=a",
+            "Content-Type" to CONTENT_TYPE,
             "log-encode-type" to "gzip",
             "x-ss-dp" to "8662",
             "x-ss-req-ticket" to now.toString(),
@@ -202,6 +206,16 @@ object DeviceRegister {
         )
 
     fun url() = HOST + PATH + QUERY
+
+    internal fun request(device: Map<String, String>): Request {
+        val now = System.currentTimeMillis()
+        val body = payload(device, now)
+        return Request.Builder().url(url())
+            .apply { headers(body, device, now).forEach { (name, value) -> header(name, value) } }
+            // OkHttp uses the request body's type for the final wire header.
+            .post(body.toRequestBody(CONTENT_TYPE.toMediaType()))
+            .build()
+    }
 
     /**
      * 解析注册响应。
