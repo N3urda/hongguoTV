@@ -30,7 +30,7 @@ class PlaybackCodedSizeTest {
         val http = OkHttpClient.Builder().addInterceptor { chain ->
             val request = chain.request()
             val response = Response.Builder().request(request).protocol(Protocol.HTTP_1_1).message("fixture")
-            if (request.url.encodedPath.endsWith("/preload/v1")) {
+            if (request.url.encodedPath == "/novel/player/video_model/v1/") {
                 response.code(200).body("""{"data":{"101":{"video_model":{"video_list":[
                   {"main_url":"https://cdn.example.test/high","video_meta":{"definition":"720p","codec_type":"h265","vwidth":720,"vheight":1280}},
                   {"main_url":"https://cdn.example.test/low","video_meta":{"definition":"480p","codec_type":"h265","vwidth":480,"vheight":854}}
@@ -64,7 +64,7 @@ class PlaybackCodedSizeTest {
         val http = OkHttpClient.Builder().addInterceptor { chain ->
             val request = chain.request()
             val response = Response.Builder().request(request).protocol(Protocol.HTTP_1_1).message("fixture")
-            if (request.url.encodedPath.endsWith("/preload/v1")) {
+            if (request.url.encodedPath == "/novel/player/video_model/v1/") {
                 response.code(200).body("""{"data":{"101":{"video_model":{"video_list":[
                   {"main_url":"https://cdn.example.test/high","video_meta":{"definition":"1080p","codec_type":"h265","vwidth":1080,"vheight":1920}},
                   {"main_url":"https://cdn.example.test/low","video_meta":{"definition":"540p","codec_type":"h265","vwidth":540,"vheight":960}}
