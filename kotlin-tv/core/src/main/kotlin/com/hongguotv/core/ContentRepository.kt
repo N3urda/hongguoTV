@@ -1116,6 +1116,14 @@ constructor(
                 tabVideoModel(id, profile, trace, transport, strict = true, mobileV5 = true, host = alternateHost)
             } catch (alternate: IOException) {
                 RequestScope.ensureActive()
+                if (first is EmptyPlaybackResponseException && alternate is EmptyPlaybackResponseException) {
+                    // Confirm the final configured route before treating the round as all empty.
+                    if (System.nanoTime() >= deadline) {
+                        throw InterruptedIOException("deadline reached").apply { addSuppressed(alternate) }
+                    }
+                    val finalHost = PlayRetryPlan.host(2)
+                    return tabVideoModel(id, profile, trace, transport, strict = true, mobileV5 = true, host = finalHost) to finalHost
+                }
                 if (!firstTimedOut || alternate is ContentHttpException || alternate is PlaybackSourceException ||
                     alternate is PlaybackServiceBackoffException) {
                     if (first !== alternate) alternate.addSuppressed(first)

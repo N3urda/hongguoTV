@@ -205,8 +205,8 @@ class MobilePlaybackTest {
         val primary = error.suppressed.filterIsInstance<EmptyPlaybackResponseException>().single()
         assertEquals("mobile-model=200/0B", (primary.suppressed.single() as PlaybackDiagnosticException).detail)
         val tab = error.suppressed.filterIsInstance<PlaybackDiagnosticException>().single()
-        assertEquals("video-tab-empty G:b=200/0B/h1 G:hl=200/0B/h1", tab.detail)
-        assertEquals(listOf("POST", "GET", "GET"), requests.map { it.method })
+        assertEquals("video-tab-empty G:b=200/0B/h1 G:hl=200/0B/h1 G:lf=200/0B/h1", tab.detail)
+        assertEquals(listOf("POST", "GET", "GET", "GET"), requests.map { it.method })
     }
 
     @Test fun emptyPrimaryDefersBackgroundWorkAcrossRepositoriesUntilRecoveryOrExpiry() {

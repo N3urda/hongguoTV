@@ -24,6 +24,8 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [26])
 class PlaybackSourceRecoveryTest {
+    private val emptyModelRound = listOf("primary", "backup", "backup", "backup")
+
     private class Fixture {
         private val mp4 = ByteBuffer.allocate(16)
             .putInt(8).put("ftyp".toByteArray())
@@ -82,7 +84,7 @@ class PlaybackSourceRecoveryTest {
             primaryEmpty = true
         }
 
-        fun assertWarmRecoveryRequests(modelAttempts: Int = 2, backupAttempts: Int = 4) {
+        fun assertWarmRecoveryRequests(modelAttempts: Int = 2, backupAttempts: Int = 6) {
             assertEquals("primary", requests.first())
             assertEquals(mapOf("primary" to modelAttempts, "backup" to backupAttempts, "cdn" to 1), requests.groupingBy { it }.eachCount())
         }
@@ -100,7 +102,7 @@ class PlaybackSourceRecoveryTest {
         fixture.requests.clear()
         val error = assertThrows(EmptyPlaybackResponseException::class.java) { fixture.open(repo = playerRepository) }
         assertTrue(error.allPlaybackModelsEmpty)
-        assertEquals(listOf("primary", "backup", "backup"), fixture.requests)
+        assertEquals(emptyModelRound, fixture.requests)
     }
 
     @Test
@@ -128,10 +130,7 @@ class PlaybackSourceRecoveryTest {
         assertThrows(EmptyPlaybackResponseException::class.java) { fixture.open("10102") }
         assertThrows(EmptyPlaybackResponseException::class.java) { fixture.open(speculative = true) }
         assertThrows(EmptyPlaybackResponseException::class.java) { fixture.open(quality = 480) }
-        assertEquals(
-            listOf("primary", "backup", "backup", "primary", "backup", "backup", "primary", "primary", "backup", "backup"),
-            fixture.requests,
-        )
+        assertEquals(emptyModelRound + emptyModelRound + "primary" + emptyModelRound, fixture.requests)
     }
 
     @Test
@@ -144,7 +143,7 @@ class PlaybackSourceRecoveryTest {
 
         fixture.requests.clear()
         assertThrows(EmptyPlaybackResponseException::class.java) { fixture.open() }
-        assertEquals(listOf("primary", "backup", "backup"), fixture.requests)
+        assertEquals(emptyModelRound, fixture.requests)
     }
 
     @Test
@@ -162,6 +161,6 @@ class PlaybackSourceRecoveryTest {
         fixture.backupStatus = 200
         fixture.requests.clear()
         assertThrows(EmptyPlaybackResponseException::class.java) { fixture.open() }
-        assertEquals(listOf("primary", "backup", "backup", "primary", "backup", "backup"), fixture.requests)
+        assertEquals(emptyModelRound + emptyModelRound, fixture.requests)
     }
 }
