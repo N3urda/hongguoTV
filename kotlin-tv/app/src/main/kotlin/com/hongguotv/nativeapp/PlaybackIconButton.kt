@@ -27,11 +27,11 @@ internal class PlaybackIconButton(context: Context, private val action: String) 
         invalidate()
     }
     override fun onDraw(canvas: Canvas) {
-        if (action == "speed") {
+        if (action == "speed" || action == "quality") {
             val label = text.toString().substringAfterLast(' ')
             val pen = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
                 color = Color.WHITE
-                textSize = 24 * resources.displayMetrics.scaledDensity
+                textSize = (if (action == "quality") 18 else 24) * resources.displayMetrics.scaledDensity
                 typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
                 textAlign = android.graphics.Paint.Align.CENTER
             }
