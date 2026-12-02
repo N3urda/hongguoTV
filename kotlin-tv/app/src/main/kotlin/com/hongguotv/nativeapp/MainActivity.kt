@@ -952,12 +952,10 @@ class MainActivity : Activity() {
     }
 
     private fun error(parent: LinearLayout, problem: Throwable, retry: () -> Unit) {
-        message(parent, "暂时无法加载，请检查网络后重试。")
-        val detail =
-            if (problem is java.net.UnknownHostException) "无法连接内容网站"
-            else if (problem is java.net.SocketTimeoutException) "连接超时"
-            else problem.message.orEmpty().replace(Regex("https?://\\S+"), "[地址]").take(160)
-        parent.addView(text(detail, 13f, muted))
+        message(parent, "暂时无法加载，请稍后重试。")
+        val detail = networkFailureReason(problem)
+            ?: problem.message.orEmpty().replace(Regex("https?://\\S+"), "[地址]").take(160)
+        if (detail.isNotBlank()) parent.addView(text(detail, 13f, muted))
         addButton(parent, "重试", onClick = retry).requestFocus()
     }
 

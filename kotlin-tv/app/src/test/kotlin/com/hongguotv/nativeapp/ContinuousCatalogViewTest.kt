@@ -187,11 +187,15 @@ class ContinuousCatalogViewTest {
             view.grid.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MENU))
             assertEquals(selected, managed)
             assertEquals(1, calls) // Appending does not recursively fetch every page.
-            view.fail(com.hongguotv.core.ContentHttpException(502))
+            view.fail(java.io.IOException("outer", com.hongguotv.core.ContentHttpException(502)))
             view.requestMore(false)
             assertEquals(1, calls)
             val footer = view.getChildAt(view.childCount - 1) as LinearLayout
-            assertTrue((footer.getChildAt(0) as TextView).text.contains("HTTP 502"))
+            val status = footer.getChildAt(0) as TextView
+            assertTrue(status.text.contains("HTTP 502"))
+            view.fail(java.io.IOException("outer", javax.net.ssl.SSLHandshakeException("https://example.test/private")))
+            assertTrue(status.text.contains("TLS"))
+            assertFalse(status.text.contains("example.test"))
             assertEquals(90, view.grid.adapter.count)
             view.next.performClick()
             assertEquals(2, calls)
