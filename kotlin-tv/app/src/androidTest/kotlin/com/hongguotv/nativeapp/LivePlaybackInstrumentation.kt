@@ -19,6 +19,7 @@ class LivePlaybackInstrumentation : Instrumentation() {
     private var audioProbeArgs: Bundle? = null
     private var issue102Samples = false
     private var issue144Samples = false
+    private var issue179Samples = false
     private var decoderStability = false
     private var lowMemoryProfile = false
     private var hevcRecovery = false
@@ -28,6 +29,7 @@ class LivePlaybackInstrumentation : Instrumentation() {
         if (arguments?.getString("audioProbe") == "true") audioProbeArgs = arguments
         issue102Samples = arguments?.getString("issue102Samples") == "true"
         issue144Samples = arguments?.getString("issue144Samples") == "true"
+        issue179Samples = arguments?.getString("issue179Samples") == "true"
         decoderStability = arguments?.getString("decoderStability") == "true"
         lowMemoryProfile = arguments?.getString("lowMemoryProfile") == "true"
         hevcRecovery = arguments?.getString("hevcRecovery") == "true"
@@ -41,6 +43,7 @@ class LivePlaybackInstrumentation : Instrumentation() {
         audioProbeArgs?.let { AudioPlaybackAcceptance.run(this, it); return }
         if (decoderStability) { DecoderStabilityAcceptance.run(this, lowMemoryProfile, hevcRecovery, softwareOverload); return }
         if (issue144Samples) { Issue144DirectoryAcceptance.run(this); return }
+        if (issue179Samples) { Issue179PlaybackAcceptance.run(this); return }
         if (issue102Samples) { Issue102PlaybackAcceptance.run(this); return }
         val result = Bundle()
         var activity: MainActivity? = null
@@ -61,22 +64,26 @@ class LivePlaybackInstrumentation : Instrumentation() {
                 var ready = false
                 var failed = false
                 var dimensions = ""
+                var counters = ""
                 while (SystemClock.elapsedRealtime() < deadline) {
                     runOnMainSync {
                         val p = player()
                         p?.volume = 0f
+                        val video = p?.videoDecoderCounters?.apply { ensureUpdated() }?.renderedOutputBufferCount ?: 0
+                        val audio = p?.audioDecoderCounters?.apply { ensureUpdated() }?.renderedOutputBufferCount ?: 0
                         failed = field("playError").getBoolean(current)
                         ready = p?.isPlaying == true && p.currentPosition >= minimum &&
                             p.currentMediaItem?.mediaId == detail.episodes[index] &&
                             !field("waitingForFirstFrame").getBoolean(current) &&
-                            p.videoSize.width > 0 && p.videoSize.height > 0
+                            p.videoSize.width > 0 && p.videoSize.height > 0 && video > 0 && audio > 0
                         dimensions = "${p?.videoSize?.width}x${p?.videoSize?.height}"
+                        counters = "video=$video; audio=$audio"
                     }
                     if (ready || failed) break
                     Thread.sleep(100)
                 }
                 check(ready && !failed) { "No decoded progress: episode=${index+1}; error=$failed" }
-                val evidence = "series=${detail.series.title}; episode=${index+1}; frame=true; position>=${minimum}; size=$dimensions"
+                val evidence = "series=${detail.series.title}; episode=${index+1}; frame=true; position>=${minimum}; size=$dimensions; $counters"
                 result.putString("last", evidence)
                 sendStatus(0, Bundle().apply { putString("stream", evidence + "\n") })
             }

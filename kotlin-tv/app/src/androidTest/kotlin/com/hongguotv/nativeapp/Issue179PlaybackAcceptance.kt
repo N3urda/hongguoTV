@@ -1,0 +1,169 @@
+// SPDX-License-Identifier: GPL-3.0-only
+package com.hongguotv.nativeapp
+
+import android.app.Activity
+import android.app.Instrumentation
+import android.content.Intent
+import android.os.Bundle
+import android.os.SystemClock
+import androidx.media3.exoplayer.ExoPlayer
+import com.hongguotv.core.ContentRepository
+import com.hongguotv.core.PlaybackDeviceSession
+import com.hongguotv.core.PlaybackRouteTag
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+
+/** Real LF models and CDN media through the production Activity; only preceding failures are synthetic. */
+internal object Issue179PlaybackAcceptance {
+    fun run(test: Instrumentation) {
+        var activity: MainActivity? = null
+        val result = Bundle()
+        fun field(name: String) = MainActivity::class.java.getDeclaredField(name).apply { isAccessible = true }
+        fun report(text: String) = test.sendStatus(0, Bundle().apply { putString("stream", "$text\n") })
+        try {
+            check(test.targetContext.packageName.endsWith(".debug"))
+            val current = test.startActivitySync(Intent(test.targetContext, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
+            activity = current
+            val original = field("repository").get(current) as ContentRepository
+            val matches = original.searchAll("持械入宋").items
+            val match = matches.firstOrNull { it.title == "持械入宋" }
+                ?: matches.first { it.title.startsWith("持械入宋") }
+            val detail = original.detail(match.id)
+            check(detail.episodes.size >= 3)
+            val forceEmpty = AtomicBoolean(false)
+            val forcedRequests = AtomicInteger()
+            val liveLfRequests = AtomicInteger()
+            val transport = original.http.newBuilder().addInterceptor { chain ->
+                val request = chain.request()
+                val model = request.url.encodedPath.contains("video_model")
+                val lf = request.url.host == "api5-normal-lf.fqnovel.com"
+                if (model && forceEmpty.get() && !lf) {
+                    forcedRequests.incrementAndGet()
+                    Response.Builder().request(request).protocol(Protocol.HTTP_2).code(200)
+                        .message("fixture-empty").body("".toResponseBody()).build()
+                } else {
+                    if (model && lf) liveLfRequests.incrementAndGet()
+                    chain.proceed(request).also { response ->
+                        if (model) {
+                            val route = if (lf) "LF" else if (request.url.host.contains("sinfonlineb")) "B"
+                                else if (request.url.host.contains("-hl.")) "HL" else "primary"
+                            report("model route=$route; method=${request.method}; status=${response.code}; bytes=${response.peekBody(65536).bytes().size}")
+                        }
+                    }
+                }
+            }.build()
+            val repository = ContentRepository(transport, playbackSession = PlaybackDeviceSession.shared)
+            val library = field("library").get(current) as Library
+            test.runOnMainSync {
+                check(!(field("cloudAccount").get(current) as AccountController).signedIn)
+                field("repository").set(current, repository)
+                library.autoNext = false
+                library.playbackRoute = PlaybackRouteTag.AUTO
+                field("detail").set(current, detail)
+            }
+            val play = MainActivity::class.java.getDeclaredMethod("playEpisode", Int::class.javaPrimitiveType,
+                Long::class.javaPrimitiveType, Boolean::class.javaPrimitiveType, Boolean::class.javaPrimitiveType,
+                Boolean::class.javaPrimitiveType, Boolean::class.javaPrimitiveType, Boolean::class.javaPrimitiveType)
+                .apply { isAccessible = true }
+            fun player() = field("player").get(current) as? ExoPlayer
+            fun awaitProgress(index: Int, minimum: Long): Pair<Int, Int> {
+                val deadline = SystemClock.elapsedRealtime() + 60_000
+                var ready = false
+                var failed = false
+                var evidence = ""
+                var counters = 0 to 0
+                while (SystemClock.elapsedRealtime() < deadline) {
+                    test.runOnMainSync {
+                        val p = player()
+                        p?.volume = 0f
+                        val video = p?.videoDecoderCounters?.apply { ensureUpdated() }?.renderedOutputBufferCount ?: 0
+                        val audio = p?.audioDecoderCounters?.apply { ensureUpdated() }?.renderedOutputBufferCount ?: 0
+                        counters = video to audio
+                        failed = field("playError").getBoolean(current)
+                        ready = p?.isPlaying == true && p.currentPosition >= minimum &&
+                            p.currentMediaItem?.mediaId == detail.episodes[index] &&
+                            !field("waitingForFirstFrame").getBoolean(current) && video > 0 && audio > 0 &&
+                            p.videoSize.width > 0 && p.videoSize.height > 0
+                        evidence = "episode=${index + 1}; position=${p?.currentPosition}; video=$video; audio=$audio; " +
+                            "size=${p?.videoSize?.width}x${p?.videoSize?.height}; forced=${forcedRequests.get()}; lf=${liveLfRequests.get()}"
+                    }
+                    if (ready || failed) break
+                    Thread.sleep(100)
+                }
+                if (!ready || failed) {
+                    report("FAIL $evidence; playError=$failed; diagnostic=${field("lastPlaybackDetail").get(current)}")
+                }
+                check(ready && !failed) { "No decoded progress: $evidence" }
+                report("PASS $evidence")
+                return counters
+            }
+            fun start(index: Int): Pair<Int, Int> {
+                test.runOnMainSync { play.invoke(current, index, 0L, true, false, false, false, false) }
+                return awaitProgress(index, 8000)
+            }
+            val failures = mutableListOf<Throwable>()
+            fun attempt(action: () -> Unit) {
+                try { action() } catch (failure: Throwable) { failures += failure }
+            }
+            report("title=${detail.series.title}; episodes=${detail.episodes.size}; mode=real-auto")
+            attempt {
+                var previous = start(0)
+                var duration = 0L
+                test.runOnMainSync { duration = player()!!.duration }
+                val target = minOf(30_000L, duration - 1500)
+                check(target > 10_000) { "Continuous playback sample is too short" }
+                for (position in listOf(16_000L, target).filter { it <= target }.distinct()) {
+                    val currentCounters = awaitProgress(0, position)
+                    check(currentCounters.first > previous.first && currentCounters.second > previous.second) {
+                        "Playback position advanced without new decoded video and audio"
+                    }
+                    previous = currentCounters
+                }
+                report("PASS continuous playback from 00:00 to ${target}ms; video-and-audio-counters=advancing")
+            }
+            forceEmpty.set(true)
+            forcedRequests.set(0)
+            liveLfRequests.set(0)
+            report("mode=forced-primary-B-HL-empty; LF-and-CDN=real-network")
+            attempt {
+                start(1)
+                check(forcedRequests.get() >= 3 && liveLfRequests.get() >= 1)
+            }
+            forceEmpty.set(false)
+            report("mode=real-AUTO-next")
+            attempt {
+                start(2)
+                test.runOnMainSync { player()!!.seekTo(15_000) }
+                awaitProgress(2, 18_000)
+                var pausedAt = 0L
+                test.runOnMainSync { player()!!.pause(); pausedAt = player()!!.currentPosition }
+                Thread.sleep(500)
+                test.runOnMainSync {
+                    check(!player()!!.isPlaying && kotlin.math.abs(player()!!.currentPosition - pausedAt) < 300)
+                    player()!!.play()
+                }
+                awaitProgress(2, pausedAt + 1500)
+            }
+            // The route picker clears recent sources, so a route change must obtain fresh metadata.
+            test.runOnMainSync {
+                library.playbackRoute = PlaybackRouteTag.LF
+                (field("recentPlaybackSources").get(current) as PlaybackSourceCache).clear()
+            }
+            report("mode=manual-LF-current-episode; recent-source-reuse=disabled")
+            attempt { start(2) }
+            test.runOnMainSync { library.playbackRoute = PlaybackRouteTag.AUTO }
+            check(failures.isEmpty()) { "${failures.size} playback scenarios failed; see preceding diagnostics" }
+            test.runOnMainSync { current.finish() }
+            result.putString("stream", "PASS real AUTO, real LF after forced empty predecessors, next episode, seek, pause/resume, switch current episode to LF\n")
+            test.finish(Activity.RESULT_OK, result)
+        } catch (error: Throwable) {
+            activity?.let { test.runOnMainSync { it.finish() } }
+            result.putString("stream", "FAIL issue179: ${error.javaClass.simpleName}: ${error.message}\n")
+            test.finish(Activity.RESULT_CANCELED, result)
+        }
+    }
+}
