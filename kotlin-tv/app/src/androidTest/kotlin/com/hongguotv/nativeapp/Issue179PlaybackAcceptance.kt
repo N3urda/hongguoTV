@@ -70,17 +70,19 @@ internal object Issue179PlaybackAcceptance {
                 Boolean::class.javaPrimitiveType, Boolean::class.javaPrimitiveType, Boolean::class.javaPrimitiveType)
                 .apply { isAccessible = true }
             fun player() = field("player").get(current) as? ExoPlayer
-            fun awaitProgress(index: Int, minimum: Long) {
+            fun awaitProgress(index: Int, minimum: Long): Pair<Int, Int> {
                 val deadline = SystemClock.elapsedRealtime() + 60_000
                 var ready = false
                 var failed = false
                 var evidence = ""
+                var counters = 0 to 0
                 while (SystemClock.elapsedRealtime() < deadline) {
                     test.runOnMainSync {
                         val p = player()
                         p?.volume = 0f
                         val video = p?.videoDecoderCounters?.apply { ensureUpdated() }?.renderedOutputBufferCount ?: 0
                         val audio = p?.audioDecoderCounters?.apply { ensureUpdated() }?.renderedOutputBufferCount ?: 0
+                        counters = video to audio
                         failed = field("playError").getBoolean(current)
                         ready = p?.isPlaying == true && p.currentPosition >= minimum &&
                             p.currentMediaItem?.mediaId == detail.episodes[index] &&
@@ -97,17 +99,32 @@ internal object Issue179PlaybackAcceptance {
                 }
                 check(ready && !failed) { "No decoded progress: $evidence" }
                 report("PASS $evidence")
+                return counters
             }
-            fun start(index: Int) {
+            fun start(index: Int): Pair<Int, Int> {
                 test.runOnMainSync { play.invoke(current, index, 0L, true, false, false, false, false) }
-                awaitProgress(index, 8000)
+                return awaitProgress(index, 8000)
             }
             val failures = mutableListOf<Throwable>()
             fun attempt(action: () -> Unit) {
                 try { action() } catch (failure: Throwable) { failures += failure }
             }
             report("title=${detail.series.title}; episodes=${detail.episodes.size}; mode=real-auto")
-            attempt { start(0) }
+            attempt {
+                var previous = start(0)
+                var duration = 0L
+                test.runOnMainSync { duration = player()!!.duration }
+                val target = minOf(30_000L, duration - 1500)
+                check(target > 10_000) { "Continuous playback sample is too short" }
+                for (position in listOf(16_000L, target).filter { it <= target }.distinct()) {
+                    val currentCounters = awaitProgress(0, position)
+                    check(currentCounters.first > previous.first && currentCounters.second > previous.second) {
+                        "Playback position advanced without new decoded video and audio"
+                    }
+                    previous = currentCounters
+                }
+                report("PASS continuous playback from 00:00 to ${target}ms; video-and-audio-counters=advancing")
+            }
             forceEmpty.set(true)
             forcedRequests.set(0)
             liveLfRequests.set(0)

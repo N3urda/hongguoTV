@@ -64,22 +64,26 @@ class LivePlaybackInstrumentation : Instrumentation() {
                 var ready = false
                 var failed = false
                 var dimensions = ""
+                var counters = ""
                 while (SystemClock.elapsedRealtime() < deadline) {
                     runOnMainSync {
                         val p = player()
                         p?.volume = 0f
+                        val video = p?.videoDecoderCounters?.apply { ensureUpdated() }?.renderedOutputBufferCount ?: 0
+                        val audio = p?.audioDecoderCounters?.apply { ensureUpdated() }?.renderedOutputBufferCount ?: 0
                         failed = field("playError").getBoolean(current)
                         ready = p?.isPlaying == true && p.currentPosition >= minimum &&
                             p.currentMediaItem?.mediaId == detail.episodes[index] &&
                             !field("waitingForFirstFrame").getBoolean(current) &&
-                            p.videoSize.width > 0 && p.videoSize.height > 0
+                            p.videoSize.width > 0 && p.videoSize.height > 0 && video > 0 && audio > 0
                         dimensions = "${p?.videoSize?.width}x${p?.videoSize?.height}"
+                        counters = "video=$video; audio=$audio"
                     }
                     if (ready || failed) break
                     Thread.sleep(100)
                 }
                 check(ready && !failed) { "No decoded progress: episode=${index+1}; error=$failed" }
-                val evidence = "series=${detail.series.title}; episode=${index+1}; frame=true; position>=${minimum}; size=$dimensions"
+                val evidence = "series=${detail.series.title}; episode=${index+1}; frame=true; position>=${minimum}; size=$dimensions; $counters"
                 result.putString("last", evidence)
                 sendStatus(0, Bundle().apply { putString("stream", evidence + "\n") })
             }

@@ -1,9 +1,10 @@
 # Android v5 playback signing
 
-The current player endpoint rejects the former v3 Medusa request with an empty
-HTTP 200 response. Anonymous re-registration alone does not fix it. Playback now
-uses `/novel/player/multi_video_model/preload/v1`, gzip JSON and an independently
-implemented Android `v04.10.03` Medusa / Helios / Khronos signature.
+The current client requests `/novel/player/video_model/v1/` with flat gzip
+JSON and an independently implemented Android `v04.10.03` Medusa / Helios /
+Khronos signature. Fresh anonymous sessions require the current envelope flags
+and protocol fields; re-registering alone does not repair an outdated signature.
+See the verified issue #179 controls and acceptance procedure below.
 
 ## Implementation and provenance
 
@@ -190,21 +191,44 @@ works. Require the final `PASS real AUTO, real LF after forced empty predecessor
 result, not adb's exit status. Empty responses and explicit upstream rejection
 remain failures; this test does not substitute cached models to make LF pass.
 
-### Issue #179: single-model candidate and unresolved fresh sessions
+### Issue #179: fresh anonymous sessions (2026-12-03)
 
-The 2026-12-02 follow-up uses the 74732 profile and
-`POST /novel/player/video_model/v1/`, with a flat gzip JSON payload containing the
-episode ID, device level 4, platform 1024 and source 4. It accepts the direct
-`data.video_model` object or JSON string. Existing batch response parsing and
-the separately selected legacy protocol remain available.
+The current 74732 profile uses `POST /novel/player/video_model/v1/`, with a flat
+gzip JSON payload containing the episode ID, device level 4, platform 1024 and
+source 4. It accepts `data.video_model` as an object or JSON string. Existing
+batch parsing and the separately selected legacy protocol remain available.
 
-Controlled research observed successful single-model responses with the Kotlin
-signer on an independently initialized anonymous session while batch requests
-were empty. This does not establish that newly registered application sessions
-work. The candidate's latest isolated TV run still returned HTTP 200/0B on all
-routes and failed all four playback scenarios, including the episode changes.
-It is a manual-install preview, not a verified resolution of #179. No captured
-identity, SDK library or research output is included in the release source or APK.
+Two signature fields differed from the App's actual network requests:
+
+- Medusa field 21 is 369 (zigzag 738), whereas the direct Java SDK signing
+  entry point emitted 312. Replacing only this field in a successful wire
+  request reproduced HTTP 200/0B.
+- Field 10 and the corresponding outer envelope flags are eight zero bytes.
+  Replacing only these flags with the old `4480000000000000` value reproduced
+  the empty response on a generated anonymous identity. Other individually
+  replaced environment fields still returned models. The internal meaning of
+  these flags has not been established.
+
+The old flags happened to work on some official anonymous sessions, including
+one newly registered official AVD. That was insufficient acceptance: the
+product's independently registered identities still failed. After both changes,
+the product's unchanged registration code returned `new_user=1` and its Kotlin
+signer obtained real models on A/B/HL/LF without cookies, official App startup,
+SDK libraries, or captured identities. Additional official initialization is
+not required by this verified flow. The envelope regression fixture contains
+only public synthetic inputs and independently resealed signature bytes.
+
+The earlier 0.16.29 preview failed fresh-session acceptance and was returned to
+draft. It is superseded by 0.16.30, not reused as an updated binary under the
+same version. The repaired candidate passed all four `issue179Samples` cases
+with decoded audio/video and advancing playback, including a real LF response
+after synthetic empty predecessor responses. Continuous-playback acceptance
+also checks that both decoder counters increase between observations.
+
+Always verify the installed APK version and the final instrumentation result.
+For Android 6+, current APKs are under `app/build/platform/outputs/apk`; the
+separate `app/build/outputs/apk` directory can contain an older Android 5 build.
+No emulator run certifies physical TV decoder or network behavior.
 
 ### Default playback acceptance
 
