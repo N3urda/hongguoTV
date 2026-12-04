@@ -49,6 +49,13 @@ class PlaybackDeviceIntegrationTest {
     }
 
     @Test
+    fun registrationDnsFailureHasAUsableHintAndNoHostFromTheException() {
+        val error = PlaybackDeviceRegistrationException(java.net.UnknownHostException("fixture-private-host"))
+        assertEquals("无法解析播放注册域名，请检查电视 DNS 或广告过滤", playbackFailureSummary(error))
+        assertEquals("stage=register · network=dns", diagnosticDetail(error))
+    }
+
+    @Test
     fun playbackRegistrationPreservesTheContentTypeOnTheWireAndReportsHttpFailure() {
         MockWebServer().use { server ->
             server.enqueue(MockResponse().setResponseCode(503).setBody("test-only private response"))

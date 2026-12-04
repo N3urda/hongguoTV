@@ -6,6 +6,10 @@ import android.app.Instrumentation
 import android.content.Intent
 import android.os.Bundle
 import android.os.SystemClock
+import android.view.InputDevice
+import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.View
 import androidx.media3.exoplayer.ExoPlayer
 import com.hongguotv.core.ContentRepository
 import com.hongguotv.core.PlaybackDeviceSession
@@ -18,7 +22,7 @@ import java.util.concurrent.atomic.AtomicInteger
 
 /** Real LF models and CDN media through the production Activity; only preceding failures are synthetic. */
 internal object Issue179PlaybackAcceptance {
-    fun run(test: Instrumentation) {
+    fun run(test: Instrumentation, fullHdAndTouch: Boolean = false) {
         var activity: MainActivity? = null
         val result = Bundle()
         fun field(name: String) = MainActivity::class.java.getDeclaredField(name).apply { isAccessible = true }
@@ -63,6 +67,7 @@ internal object Issue179PlaybackAcceptance {
                 field("repository").set(current, repository)
                 library.autoNext = false
                 library.playbackRoute = PlaybackRouteTag.AUTO
+                if (fullHdAndTouch) library.maxQuality = 1080
                 field("detail").set(current, detail)
             }
             val play = MainActivity::class.java.getDeclaredMethod("playEpisode", Int::class.javaPrimitiveType,
@@ -70,7 +75,7 @@ internal object Issue179PlaybackAcceptance {
                 Boolean::class.javaPrimitiveType, Boolean::class.javaPrimitiveType, Boolean::class.javaPrimitiveType)
                 .apply { isAccessible = true }
             fun player() = field("player").get(current) as? ExoPlayer
-            fun awaitProgress(index: Int, minimum: Long): Pair<Int, Int> {
+            fun awaitProgress(index: Int, minimum: Long, fullHd: Boolean = false): Pair<Int, Int> {
                 val deadline = SystemClock.elapsedRealtime() + 60_000
                 var ready = false
                 var failed = false
@@ -87,7 +92,8 @@ internal object Issue179PlaybackAcceptance {
                         ready = p?.isPlaying == true && p.currentPosition >= minimum &&
                             p.currentMediaItem?.mediaId == detail.episodes[index] &&
                             !field("waitingForFirstFrame").getBoolean(current) && video > 0 && audio > 0 &&
-                            p.videoSize.width > 0 && p.videoSize.height > 0
+                            p.videoSize.width > 0 && p.videoSize.height > 0 &&
+                            (!fullHd || minOf(p.videoSize.width, p.videoSize.height) == 1080)
                         evidence = "episode=${index + 1}; position=${p?.currentPosition}; video=$video; audio=$audio; " +
                             "size=${p?.videoSize?.width}x${p?.videoSize?.height}; forced=${forcedRequests.get()}; lf=${liveLfRequests.get()}"
                     }
@@ -103,7 +109,56 @@ internal object Issue179PlaybackAcceptance {
             }
             fun start(index: Int): Pair<Int, Int> {
                 test.runOnMainSync { play.invoke(current, index, 0L, true, false, false, false, false) }
-                return awaitProgress(index, 8000)
+                return awaitProgress(index, 8000, fullHdAndTouch)
+            }
+            if (fullHdAndTouch) {
+                fun swipe(up: Boolean) {
+                    val offset = IntArray(2)
+                    var width = 0
+                    var height = 0
+                    test.runOnMainSync {
+                        val view = field("playerView").get(current) as View
+                        view.getLocationOnScreen(offset)
+                        width = view.width
+                        height = view.height
+                    }
+                    val x = offset[0] + width * 0.5f
+                    val from = offset[1] + height * if (up) 0.7f else 0.3f
+                    val to = offset[1] + height * if (up) 0.3f else 0.7f
+                    val down = SystemClock.uptimeMillis()
+                    for ((action, y) in listOf(MotionEvent.ACTION_DOWN to from,
+                        MotionEvent.ACTION_MOVE to (from + to) / 2, MotionEvent.ACTION_UP to to)) {
+                        val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, x, y, 0)
+                        try {
+                            event.source = InputDevice.SOURCE_TOUCHSCREEN
+                            test.sendPointerSync(event)
+                        } finally {
+                            event.recycle()
+                        }
+                    }
+                }
+                report("title=${detail.series.title}; mode=auto-1080; episodes=${detail.episodes.size}")
+                start(0)
+                swipe(up = true)
+                awaitProgress(1, 3000, fullHd = true)
+                swipe(up = false)
+                awaitProgress(0, 3000, fullHd = true)
+                test.runOnMainSync {
+                    library.autoNext = true
+                    val player = checkNotNull(player())
+                    check(player.duration > 10_000)
+                    player.seekTo(player.duration - 6_000)
+                }
+                awaitProgress(1, 5000, fullHd = true)
+                test.runOnMainSync {
+                    current.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_UP))
+                    current.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DPAD_UP))
+                }
+                awaitProgress(0, 3000, fullHd = true)
+                test.runOnMainSync { current.finish() }
+                result.putString("stream", "PASS 1080P real playback, touchscreen previous/next, auto next and remote previous\n")
+                test.finish(Activity.RESULT_OK, result)
+                return
             }
             val failures = mutableListOf<Throwable>()
             fun attempt(action: () -> Unit) {

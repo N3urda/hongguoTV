@@ -56,6 +56,43 @@ class PlaybackCodedSizeTest {
         assertNull(cache.find("101", 720))
         assertNotNull(cache.find("101", 1080))
     }
+
+    @Test fun fullHdLookupChecksTheRealTrackAndKeepsThePrimaryWhenTheUpgradeFails() {
+        for (highWidth in listOf(1080, 720, null)) {
+            val paths = mutableListOf<String>()
+            val http = OkHttpClient.Builder().addInterceptor { chain ->
+                val request = chain.request()
+                val path = request.url.encodedPath
+                paths += path
+                val response = Response.Builder().request(request).protocol(Protocol.HTTP_1_1).message("fixture")
+                when {
+                    path.endsWith("/video_model/v1/") -> response.code(200).body("""
+                        {"data":{"video_model":{"video_list":[{"vwidth":720,"vheight":1280,"codec_type":"h265","main_url":"https://cdn.example.test/low"}]}}}
+                    """.trimIndent().toResponseBody()).build()
+                    path.endsWith("/multi_video_model/v1/") -> response.code(200).body("""
+                        {"code":0,"data":{"video_model_data":{"101":{"video_model":{"video_list":[{"vwidth":1080,"vheight":1920,"codec_type":"h265","main_url":"https://cdn.example.test/high"}]}}}}}
+                    """.trimIndent().toResponseBody()).build()
+                    path == "/high" && highWidth == null -> response.code(503).body("".toResponseBody()).build()
+                    else -> {
+                        val bytes = if (path == "/high" && highWidth == 1080) video(1080, 1920) else video(720, 1280)
+                        response.code(206).header("Content-Range", "bytes 0-${bytes.lastIndex}/${bytes.size}")
+                            .body(bytes.toResponseBody()).build()
+                    }
+                }
+            }.build()
+            val repo = ContentRepository(http, playbackSession = testPlaybackDeviceSession())
+            val opened = checkNotNull(openStream(http, repo, "101", 1080, { true }, PlaybackSourceCache(),
+                preferFullHd = true) { true })
+            val available = highWidth == 1080
+            opened.use {
+                val expected = if (available) 1080 else 720
+                assertEquals(expected, it.rendition?.quality)
+                assertEquals(expected, it.track?.width)
+            }
+            assertEquals(listOf("/novel/player/video_model/v1/", "/reading/bookapi/video_tab/multi_video_model/v1/",
+                "/high") + if (available) emptyList() else listOf("/low"), paths)
+        }
+    }
     private fun qualityFixture(
         highWidth: Int = 1080,
         run: (OkHttpClient, ContentRepository, MutableList<String>) -> Unit,

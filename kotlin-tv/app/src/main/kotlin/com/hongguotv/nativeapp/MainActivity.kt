@@ -38,6 +38,7 @@ import kotlin.math.roundToInt
 private const val PLAYBACK_PREPARATION_MILLIS = 20_000L
 private const val FIRST_FRAME_STALL_MILLIS = 20_000L
 private const val FIRST_FRAME_PROGRESS_WINDOW_MILLIS = 3_000L
+private const val RETURN_TO_INTERFACE_SCALE = "return_to_interface_scale"
 
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 class MainActivity : Activity() {
@@ -440,6 +441,7 @@ class MainActivity : Activity() {
         }
     private var tab = 0
     private var startupApplied = false
+    private var changingInterfaceScale = false
     private var settingsAccountStatus: TextView? = null
     private var settingsGroup = 0
     private val settingsPositions = IntArray(5)
@@ -671,9 +673,23 @@ class MainActivity : Activity() {
         return view
     }
 
+    override fun attachBaseContext(newBase: Context) {
+        super.attachBaseContext(InterfaceScale.wrap(newBase))
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        if (changingInterfaceScale) outState.putBoolean(RETURN_TO_INTERFACE_SCALE, true)
+    }
+
     // 启动入口：创建根容器，初始化账户、更新和媒体控制，再异步读取本机记录。
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
+        if (state?.getBoolean(RETURN_TO_INTERFACE_SCALE) == true) {
+            tab = 6
+            settingsGroup = 2
+            startupApplied = true
+        }
         TvStyle.load(this)
         ContentRepository.deviceStore = PreferencesPlayerDeviceStore(
             getSharedPreferences("native-player-device", MODE_PRIVATE)
@@ -2508,6 +2524,18 @@ class MainActivity : Activity() {
                             showCatalog()
                         }, selected = TvStyle.themes.indexOf(TvStyle.current))
                     }
+                    lateinit var scale: TextView
+                    val percent = InterfaceScale.read(this)
+                    scale = setting("界面缩放  ·  $percent%") {
+                        tvTools.choose("界面缩放", InterfaceScale.percentages.map { "$it%" }, scale, { choice ->
+                            val selected = InterfaceScale.percentages[choice]
+                            if (selected != percent) {
+                                InterfaceScale.save(this, selected)
+                                changingInterfaceScale = true
+                                recreate()
+                            }
+                        }, selected = InterfaceScale.percentages.indexOf(percent))
+                    }
                     val labels = listOf("首页", "找剧", "排行榜", "收藏", "观看历史", "账户预约", "设置", "搜索", "随心看")
                     lateinit var startup: TextView
                     startup = setting("启动页面  ·  ${labels[library.startupPage]}") {
@@ -3149,6 +3177,7 @@ class MainActivity : Activity() {
                     setShutterBackgroundColor(Color.BLACK)
                     setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
                     setOnClickListener { toggleTouchControls() }
+                    installEpisodeSwipe { direction, downTime -> skipEpisode(direction, downTime) }
                     isFocusable = false
                 }
             playerView = view
@@ -3284,6 +3313,7 @@ class MainActivity : Activity() {
                             recentPlaybackSources,
                             metadataAhead = data.episodes.drop(selectedIndex + 1).take(2),
                             allowQualityFallback = library.autoQualityDowngrade,
+                            preferFullHd = true,
                         ) {
                             qualityRecovery.accepts(requestedId, it) &&
                                 acceptsPlaybackTrack(it, playbackSafety, selectedDecoderMode, failureScope, library.autoQualityDowngrade)
@@ -3573,6 +3603,7 @@ class MainActivity : Activity() {
                                     metadataAhead = metadataAhead,
                                     speculative = true,
                                     allowQualityFallback = library.autoQualityDowngrade,
+                                    preferFullHd = true,
                                 ) {
                                     qualityRecovery.accepts(id, it) &&
                                         acceptsPlaybackTrack(it, playbackSafety, selectedDecoderMode, failureScope, library.autoQualityDowngrade)
@@ -5120,7 +5151,8 @@ class MainActivity : Activity() {
             if (!inPlayer) anchor.text = "播放线路  ·  ${tag.label}"
             else if (screen == "player" && anchor.isAttachedToWindow) {
                 cancelPrefetchState(keepPrepared = false)
-                playEpisode(episodeIndex, currentPosition(), player?.playWhenReady ?: requestedAutoplay, recreateView = true)
+                playEpisode(episodeIndex, if (playError) retryPosition else currentPosition(),
+                    if (playError) retryAutoplay else player?.playWhenReady ?: requestedAutoplay, recreateView = true)
             }
         }
         tvTools.choose("播放线路", labels, anchor, { selectRoute(tags[it]) },
@@ -5195,7 +5227,9 @@ class MainActivity : Activity() {
         val options = PlaybackQuality.options
         tvTools.choose("全局默认清晰度", options.map { "${it}P" }, anchor, { index ->
             val target = options[index]
-            val changed = library.maxQuality != target || (inPlayer && qualityRecovery.limited(detail?.episodes?.getOrNull(episodeIndex)))
+            val retryFullHd = target == 1080 && currentRendition?.quality?.let { it in 1 until target } == true
+            val changed = library.maxQuality != target ||
+                (inPlayer && (retryFullHd || qualityRecovery.limited(detail?.episodes?.getOrNull(episodeIndex))))
             qualityRecovery.clear()
             recentPlaybackSources.clear()
             library.maxQuality = target

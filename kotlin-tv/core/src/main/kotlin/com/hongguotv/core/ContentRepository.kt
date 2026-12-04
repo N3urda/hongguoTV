@@ -125,7 +125,11 @@ data class Rendition(
  * All playable renditions of one episode. Capability-first selection: TV boxes commonly cap AVC
  * decoders at 1920x1088 with width/height checked independently, rejecting portrait sizes.
  */
-class StreamLadder(val renditions: List<Rendition>) {
+class StreamLadder(
+    val renditions: List<Rendition>,
+    /** Optional higher-quality sources. Try these before the original ladder with their own short budget. */
+    val qualityUpgrades: List<Rendition> = emptyList(),
+) {
     // Ascending order: a greater element is the better tier (higher quality, h264 over others).
     // maxWithOrNull picks the best tier; minWithOrNull yields the closest-below fallback.
     private val better =
@@ -987,6 +991,7 @@ constructor(
         metadataAhead: List<String> = emptyList(),
         speculative: Boolean = false,
         acceptable: (Rendition) -> Boolean = { true },
+        preferredQuality: Int? = null,
         onPrimaryEmpty: (() -> Unit)? = null,
     ): StreamLadder =
         RequestScope.withDeadline(System.nanoTime() + TimeUnit.SECONDS.toNanos(if (speculative) 2 else 8)) {
@@ -995,7 +1000,7 @@ constructor(
             val pinnedHost = PlaybackRoutePreference.host()
             val pinnedRoute = pinnedHost?.let { PlaybackRoutes.Route(single = false, host = it) }
             fun read(identity: PlaybackDeviceSession.Profile): StreamLadder = try {
-                mobileStreamLadder(id, identity, speculative, acceptable, onPrimaryEmpty, pinnedHost).also {
+                mobileStreamLadder(id, identity, speculative, acceptable, preferredQuality, onPrimaryEmpty, pinnedHost).also {
                     RequestScope.ensureActive()
                     if (!speculative && pinnedRoute != null) identity.routes.success(pinnedRoute, clock())
                     identity.recordPlayableModel()
@@ -1025,25 +1030,36 @@ constructor(
         profile: PlaybackDeviceSession.Profile,
         speculative: Boolean,
         acceptable: (Rendition) -> Boolean,
+        preferredQuality: Int?,
         onPrimaryEmpty: (() -> Unit)?,
         pinnedHost: String?,
     ): StreamLadder {
+        val primaryTransport = if (!speculative && pinnedHost == null) reserveModelRouteTime(http) else http
         return try {
-            MobilePlayback.ladder(id, profile.values, http, MobilePlayback.signer, clock(),
+            MobilePlayback.ladder(id, profile.values, primaryTransport, MobilePlayback.signer, clock(),
                 host = pinnedHost, acceptable = acceptable)
-                .also { profile.recordPlayablePrimaryModel() }
-        } catch (empty: EmptyPlaybackResponseException) {
-            profile.recordEmptyPrimaryModel(clock())
-            if (speculative) throw empty
+                .let { ladder ->
+                    profile.recordPlayablePrimaryModel()
+                    if (preferredQuality == null || ladder.renditions.any { it.quality == preferredQuality && acceptable(it) }) ladder
+                    else addPreferredQuality(ladder, id, profile, pinnedHost, preferredQuality, acceptable)
+                }
+        } catch (primary: IOException) {
             RequestScope.ensureActive()
-            onPrimaryEmpty?.invoke()
+            val empty = primary as? EmptyPlaybackResponseException
+            if (empty != null) profile.recordEmptyPrimaryModel(clock())
+            else if (modelTimedOut(primary)) {
+                val route = pinnedHost?.let(PlayRetryPlan::tag) ?: "primary"
+                primary.addSuppressed(PlaybackDiagnosticException("stage=mobile-model route=$route"))
+            }
+            if (speculative || (empty == null && (pinnedHost != null || !modelTimedOut(primary)))) throw primary
+            if (empty != null) onPrimaryEmpty?.invoke()
             val transport = http.newBuilder().cookieJar(CookieJar.NO_COOKIES).build()
             val trace = PlaybackRequestTrace()
             val (entry, tabHost) = try {
                 mobileVideoTabModel(id, profile, trace, transport, pinnedHost)
-            } catch (_: EmptyPlaybackResponseException) {
+            } catch (tabs: EmptyPlaybackResponseException) {
                 var finalEmpty: EmptyPlaybackResponseException? = null
-                if (pinnedHost == null) {
+                if (pinnedHost == null && System.nanoTime() < RequestScope.deadlineAtMost(Long.MAX_VALUE)) {
                     // GET and current POST can differ on the same host. Manual LF already uses
                     // this model, so try it before declaring every automatic route empty.
                     try {
@@ -1052,17 +1068,26 @@ constructor(
                     } catch (fallback: IOException) {
                         RequestScope.ensureActive()
                         if (fallback !is EmptyPlaybackResponseException) {
-                            fallback.addSuppressed(empty)
+                            fallback.addSuppressed(primary)
                             fallback.addSuppressed(PlaybackDiagnosticException("video-tab ${trace.summary()} alternate-model=lf"))
                             throw fallback
                         }
                         finalEmpty = fallback
                     }
                 }
+                val finalModel = if (finalEmpty == null) "" else " alternate-model=lf/empty"
+                // A timeout is not an empty response. Do not replace a previously good identity on this evidence.
+                if (empty == null || (pinnedHost == null && finalEmpty == null)) {
+                    val failure = if (empty == null) primary else InterruptedIOException("deadline reached").apply {
+                        addSuppressed(primary)
+                    }
+                    failure.addSuppressed(tabs)
+                    failure.addSuppressed(PlaybackDiagnosticException("video-tab ${trace.summary()}$finalModel"))
+                    throw failure
+                }
                 throw EmptyPlaybackResponseException(empty.detail, allPlaybackModelsEmpty = true).apply {
-                    addSuppressed(empty)
+                    addSuppressed(primary)
                     finalEmpty?.let(::addSuppressed)
-                    val finalModel = if (finalEmpty == null) "" else " alternate-model=lf/empty"
                     addSuppressed(PlaybackDiagnosticException("video-tab-empty ${trace.summary()}$finalModel"))
                 }
             } catch (fallback: IOException) {
@@ -1070,15 +1095,15 @@ constructor(
                     PlaybackSourceException(PlaybackSourceException.Reason.HTTP_REJECTED, fallback.statusCode)
                 else fallback
                 throw failure.apply {
-                    addSuppressed(empty)
+                    addSuppressed(primary)
                     addSuppressed(PlaybackDiagnosticException("video-tab ${trace.summary()}"))
                 }
             }
             RequestScope.ensureActive()
             val model = entry?.optJSONObject("video_model")
             if (model == null) {
-                empty.addSuppressed(PlaybackDiagnosticException("video-tab-no-model ${trace.summary()}"))
-                throw empty
+                primary.addSuppressed(PlaybackDiagnosticException("video-tab-no-model ${trace.summary()}"))
+                throw primary
             }
             val rows = PlaybackModels.renditions(model)
             if (rows.isNotEmpty()) return MobilePlayback.compatibleLadder(model, transport, rows, acceptable)
@@ -1090,7 +1115,7 @@ constructor(
                 )
             } catch (alternate: IOException) {
                 RequestScope.ensureActive()
-                alternate.addSuppressed(empty)
+                alternate.addSuppressed(primary)
                 alternate.addSuppressed(
                     PlaybackDiagnosticException(
                         "video-tab-no-compatible-source ${trace.summary()} alternate-model=${PlayRetryPlan.tag(tabHost)}"
@@ -1099,6 +1124,44 @@ constructor(
                 throw alternate
             }
         }
+    }
+
+    private fun addPreferredQuality(
+        ladder: StreamLadder,
+        id: String,
+        profile: PlaybackDeviceSession.Profile,
+        pinnedHost: String?,
+        preferredQuality: Int,
+        acceptable: (Rendition) -> Boolean,
+    ): StreamLadder {
+        val now = System.nanoTime()
+        val limit = RequestScope.deadlineAtMost(now + TimeUnit.MILLISECONDS.toNanos(1200))
+        if (limit - now < TimeUnit.MILLISECONDS.toNanos(200)) return ladder
+        // The single-episode POST can supply only 720P while the existing tab GET has 1080P.
+        // This optional lookup cannot replace a playable response with a failed one.
+        return try {
+            RequestScope.withDeadline(limit) {
+                val host = pinnedHost ?: PlayRetryPlan.host(0)
+                val transport = http.newBuilder().cookieJar(CookieJar.NO_COOKIES).build()
+                val model = tabVideoModel(id, profile, transport = transport, strict = true, mobileV5 = true, host = host)
+                    ?.optJSONObject("video_model") ?: return@withDeadline ladder
+                val upgrades = PlaybackModels.renditions(model).filter { it.quality == preferredQuality && acceptable(it) }
+                if (upgrades.isEmpty()) ladder else StreamLadder(ladder.renditions, upgrades)
+            }
+        } catch (_: IOException) {
+            RequestScope.ensureActive()
+            ladder
+        }
+    }
+
+    /** Keep the absolute deadline shared while reserving some of it for the remaining hosts. */
+    private fun reserveModelRouteTime(transport: OkHttpClient): OkHttpClient {
+        val remaining = TimeUnit.NANOSECONDS.toMillis(RequestScope.deadlineAtMost(Long.MAX_VALUE) - System.nanoTime())
+        if (remaining < 600) return transport
+        val budget = remaining - minOf(2500L, remaining / 2)
+        val configured = transport.callTimeoutMillis.toLong()
+        return if (configured in 1..budget) transport
+            else transport.newBuilder().callTimeout(budget, TimeUnit.MILLISECONDS).build()
     }
 
     private fun mobileVideoTabModel(
@@ -1111,51 +1174,37 @@ constructor(
         if (pinnedHost != null) {
             return tabVideoModel(id, profile, trace, transport, strict = true, mobileV5 = true, host = pinnedHost) to pinnedHost
         }
-        val deadline = RequestScope.deadlineAtMost(Long.MAX_VALUE)
-        val remaining = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime())
-        // Reserve part of the existing model deadline if the first tab host stalls.
-        val firstTransport = if (remaining >= 3_000L) {
-            val firstBudget = remaining - minOf(2_500L, remaining / 3)
-            val configured = transport.callTimeoutMillis.toLong().takeIf { it > 0 } ?: Long.MAX_VALUE
-            transport.newBuilder().callTimeout(minOf(firstBudget, configured), TimeUnit.MILLISECONDS).build()
-        } else transport
-        val firstHost = PlayRetryPlan.host(0)
-        try {
-            return tabVideoModel(id, profile, trace, firstTransport, strict = true, mobileV5 = true, host = firstHost) to firstHost
-        } catch (first: IOException) {
-            RequestScope.ensureActive()
-            val firstTimedOut = modelTimedOut(first)
-            if (!firstTimedOut && first !is EmptyPlaybackResponseException) throw first
-            if (System.nanoTime() >= deadline) {
-                if (firstTimedOut) throw first
-                throw InterruptedIOException("deadline reached").apply { addSuppressed(first) }
-            }
-            val alternateHost = PlayRetryPlan.host(1)
-            val model = try {
-                tabVideoModel(id, profile, trace, transport, strict = true, mobileV5 = true, host = alternateHost)
-            } catch (alternate: IOException) {
-                RequestScope.ensureActive()
-                if (first is EmptyPlaybackResponseException && alternate is EmptyPlaybackResponseException) {
-                    // Confirm the final configured route before treating the round as all empty.
-                    if (System.nanoTime() >= deadline) {
-                        throw InterruptedIOException("deadline reached").apply { addSuppressed(alternate) }
-                    }
-                    val finalHost = PlayRetryPlan.host(2)
-                    return tabVideoModel(id, profile, trace, transport, strict = true, mobileV5 = true, host = finalHost) to finalHost
-                }
-                if (!firstTimedOut || alternate is ContentHttpException || alternate is PlaybackSourceException ||
-                    alternate is PlaybackServiceBackoffException) {
-                    if (first !== alternate) alternate.addSuppressed(first)
-                    throw alternate
-                }
-                // The first host timed out, so another transport error or an empty reply cannot
-                // establish that all models were empty. Keep the timeout for recent-source recovery.
-                if (alternate !== first) first.addSuppressed(alternate)
-                throw first
-            }
-            if (model == null && firstTimedOut) throw first
-            return model to alternateHost
+        val failures = mutableListOf<IOException>()
+        fun fail(error: IOException): Nothing {
+            failures.filter { it !== error }.forEach(error::addSuppressed)
+            throw error
         }
+        for ((index, host) in PlayRetryPlan.hosts.withIndex()) {
+            RequestScope.ensureActive()
+            if (System.nanoTime() >= RequestScope.deadlineAtMost(Long.MAX_VALUE)) {
+                fail(failures.firstOrNull(::modelTimedOut) ?: InterruptedIOException("deadline reached"))
+            }
+            val client = if (index < PlayRetryPlan.hosts.lastIndex) reserveModelRouteTime(transport) else transport
+            val model = try {
+                tabVideoModel(id, profile, trace, client, strict = true, mobileV5 = true, host = host)
+            } catch (failure: IOException) {
+                RequestScope.ensureActive()
+                if (failure !is EmptyPlaybackResponseException && !modelTimedOut(failure)) {
+                    if (failure is ContentHttpException || failure is PlaybackSourceException ||
+                        failure is PlaybackServiceBackoffException) fail(failure)
+                    // Keep the original timeout so the caller can use its verified recent source.
+                    val timeout = failures.firstOrNull(::modelTimedOut)
+                    failures += failure
+                    fail(timeout ?: failure)
+                }
+                failures += failure
+                continue
+            }
+            if (model == null) failures.firstOrNull(::modelTimedOut)?.let { fail(it) }
+            return model to host
+        }
+        // Keep the timeout if a mix of timeouts and empty responses exhausted the routes.
+        fail(failures.firstOrNull(::modelTimedOut) ?: failures.last())
     }
 
     private fun modelTimedOut(problem: IOException) =

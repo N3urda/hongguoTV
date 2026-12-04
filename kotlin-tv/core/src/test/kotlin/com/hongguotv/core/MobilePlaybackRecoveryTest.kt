@@ -24,6 +24,7 @@ class MobilePlaybackRecoveryTest {
         var onRegistration: () -> Unit = {}
         val requests = mutableListOf<Request>()
         val deadlines = mutableListOf<Long>()
+        val callTimeouts = mutableListOf<Long>()
         val session = PlaybackDeviceSession {
             registrations++
             deadlines += RequestScope.deadlineAtMost(Long.MAX_VALUE)
@@ -34,6 +35,7 @@ class MobilePlaybackRecoveryTest {
             val request = chain.request()
             requests += request
             deadlines += chain.call().timeout().deadlineNanoTime()
+            callTimeouts += chain.call().timeout().timeoutNanos()
             Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
                 .code(status).message("fixture").body(body(request).toResponseBody()).apply {
                     retryAfter(request)?.let { header("Retry-After", it) }
@@ -95,8 +97,46 @@ class MobilePlaybackRecoveryTest {
 
             assertSame(timeout, error)
             assertEquals(1, fixture.registrations)
-            assertEquals(PlayRetryPlan.hosts.take(index + 1), fixture.requests.drop(1).map { it.url.host })
+            assertEquals(PlayRetryPlan.hosts, fixture.requests.drop(1).map { it.url.host })
         }
+    }
+
+    @Test fun primaryTimeoutLeavesTimeToTryTheLastHostAfterMixedTabFailures() {
+        for (timedOutHost in PlayRetryPlan.hosts.take(2)) {
+            val fixture = Fixture().apply { prime(); requests.clear(); deadlines.clear(); callTimeouts.clear() }
+            fixture.body = { request ->
+                if (request.method == "POST" || request.url.host == timedOutHost)
+                    throw SocketTimeoutException("fixture")
+                if (request.url.host == PlayRetryPlan.host(2)) model("124") else ""
+            }
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(7)
+
+            val ladder = RequestScope.withDeadline(deadline) {
+                fixture.repository().streamLadderWithCompatibility("124")
+            }
+            assertEquals("https://example.org/video.mp4", ladder.renditions.single().url)
+            assertEquals(PlayRetryPlan.hosts, fixture.requests.drop(1).map { it.url.host })
+            assertEquals(listOf(deadline), fixture.deadlines.distinct())
+            assertTrue(fixture.callTimeouts[0] in 1L..TimeUnit.SECONDS.toNanos(5))
+            assertTrue(fixture.callTimeouts[1] > 0 && fixture.callTimeouts[2] > 0)
+            assertEquals(listOf("101"), fixture.requests.map { it.url.queryParameter("device_id") }.distinct())
+            assertEquals(1, fixture.registrations)
+        }
+    }
+
+    @Test fun emptyAlternatesAfterPrimaryTimeoutKeepTheSessionAndExplainTheFailedStage() {
+        val fixture = Fixture().apply { prime(); requests.clear() }
+        val timeout = SocketTimeoutException("fixture")
+        fixture.body = { request -> if (request.url.host == "reading.snssdk.com") throw timeout else "" }
+
+        val problem = assertThrows(SocketTimeoutException::class.java) {
+            fixture.repository().streamLadderWithCompatibility("124")
+        }
+        assertSame(timeout, problem)
+        assertEquals(1, fixture.registrations)
+        assertEquals(listOf("POST", "GET", "GET", "GET", "POST"), fixture.requests.map { it.method })
+        assertTrue(problem.suppressed.filterIsInstance<PlaybackDiagnosticException>()
+            .any { it.detail == "stage=mobile-model route=primary" })
     }
 
     @Test fun autoUsesTheCurrentLfModelWhenEveryTabIsEmpty() {

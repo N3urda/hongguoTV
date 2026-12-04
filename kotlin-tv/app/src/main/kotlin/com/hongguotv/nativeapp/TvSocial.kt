@@ -24,7 +24,7 @@ class TvSocial(
 ) {
     private companion object {
         const val DEFAULT_FONT_DP = 24
-        const val MIN_FONT_DP = 12
+        const val MIN_FONT_DP = 8
         const val MAX_FONT_DP = 40
         const val DEFAULT_TRAVEL_MS = 7000
         const val DEFAULT_OPACITY = 85
