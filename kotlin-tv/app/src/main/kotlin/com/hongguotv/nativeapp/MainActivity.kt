@@ -503,7 +503,8 @@ class MainActivity : Activity() {
     private var touchSeekMediaId: String? = null
     // Consume the entire shortcut press, even when ACTION_DOWN opens a focusable panel.
     private val playerShortcutKeys = mutableSetOf<Int>()
-    private var playerBackDownTime: Long? = null
+    private data class PlayerBackPress(val downTime: Long, val deviceId: Int, val source: Int)
+    private var playerBackPress: PlayerBackPress? = null
     private var pendingEpisodeTarget: Int? = null
     private var pendingEpisodeSwitch: Runnable? = null
     private var automaticEpisodeFrom = -1
@@ -878,7 +879,7 @@ class MainActivity : Activity() {
     private fun invalidatePage() {
         cancelEpisodeSwitch()
         cancelNextSeason()
-        playerBackDownTime = null
+        playerBackPress = null
         generation++
         cancelWork()
         artwork.cancelPage()
@@ -5646,17 +5647,26 @@ class MainActivity : Activity() {
                 return true
             }
             if (playerModalOpen()) {
-                if (key == KeyEvent.KEYCODE_BACK) playerBackDownTime = null
+                if (key == KeyEvent.KEYCODE_BACK) playerBackPress = null
                 return super.dispatchKeyEvent(event)
             }
             if (panel && !playError && event.action == KeyEvent.ACTION_DOWN) showHud()
             if (key == KeyEvent.KEYCODE_BACK) {
                 when (event.action) {
-                    KeyEvent.ACTION_DOWN -> if (event.repeatCount == 0) playerBackDownTime = event.downTime
+                    KeyEvent.ACTION_DOWN -> if (event.repeatCount == 0) {
+                        playerBackPress = PlayerBackPress(event.downTime, event.deviceId, event.source)
+                    }
                     KeyEvent.ACTION_UP -> {
-                        val paired = playerBackDownTime == event.downTime
-                        playerBackDownTime = null
-                        if (paired && !event.isCanceled) goBack()
+                        val press = playerBackPress
+                        if (press != null && event.deviceId == press.deviceId && event.source == press.source) {
+                            // The HDMI-CEC service can timestamp the release independently of the press.
+                            val cecRelease = event.isFromSource(InputDevice.SOURCE_HDMI) &&
+                                event.downTime == event.eventTime && event.eventTime >= press.downTime
+                            if (event.downTime == press.downTime || cecRelease) {
+                                playerBackPress = null
+                                if (!event.isCanceled) goBack()
+                            }
+                        }
                     }
                 }
                 return true
@@ -5810,7 +5820,7 @@ class MainActivity : Activity() {
     override fun onPause() {
         cancelEpisodeSwitch()
         playerShortcutKeys.clear()
-        playerBackDownTime = null
+        playerBackPress = null
         gradualPreloader?.pause()
         stallGuard.suspendObservation()
         resetFirstFrameObservation()

@@ -7,6 +7,7 @@ import android.content.Intent
 import android.os.Bundle
 import android.os.SystemClock
 import android.view.InputDevice
+import android.view.KeyCharacterMap
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
@@ -155,6 +156,24 @@ internal object Issue179PlaybackAcceptance {
                     current.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DPAD_UP))
                 }
                 awaitProgress(0, 3000, fullHd = true)
+                fun cecBack(action: Int): KeyEvent {
+                    val time = SystemClock.uptimeMillis()
+                    return KeyEvent(time, time, action, KeyEvent.KEYCODE_BACK, 0, 0,
+                        KeyCharacterMap.VIRTUAL_KEYBOARD, 0, KeyEvent.FLAG_FROM_SYSTEM, InputDevice.SOURCE_HDMI)
+                }
+                test.runOnMainSync {
+                    MainActivity::class.java.getDeclaredMethod("hidePlaybackOverlay").apply { isAccessible = true }
+                        .invoke(current)
+                    check(current.dispatchKeyEvent(cecBack(KeyEvent.ACTION_DOWN)))
+                    check(field("screen").get(current) == "player")
+                }
+                SystemClock.sleep(80)
+                test.runOnMainSync {
+                    check(current.dispatchKeyEvent(cecBack(KeyEvent.ACTION_UP)))
+                    check(field("screen").get(current) == "detail")
+                    check(player() == null)
+                }
+                report("PASS injected Android 9 HDMI-CEC BACK press and release returned to detail")
                 test.runOnMainSync { current.finish() }
                 result.putString("stream", "PASS 1080P real playback, touchscreen previous/next, auto next and remote previous\n")
                 test.finish(Activity.RESULT_OK, result)

@@ -1,5 +1,7 @@
 package com.hongguotv.nativeapp
 
+import android.view.InputDevice
+import android.view.KeyCharacterMap
 import android.view.KeyEvent
 import android.view.View
 import android.widget.LinearLayout
@@ -309,6 +311,53 @@ class PlaybackQueueTest {
         assertEquals(false, get(activity, "panel"))
         assertEquals("player", get(activity, "screen"))
     }
+
+    @Test
+    fun hdmiCecReleaseWithItsOwnTimestampExitsFullscreenExactlyOnce() = fixture { activity, _, _, _ ->
+        blockDuplicateMetadataRequests(activity)
+        (get(activity, "hud") as View).visibility = View.GONE
+        val pressedAt = android.os.SystemClock.uptimeMillis()
+        val releasedAt = pressedAt + 80L
+        assertTrue(activity.dispatchKeyEvent(cecBack(KeyEvent.ACTION_DOWN, pressedAt)))
+        assertEquals("player", get(activity, "screen"))
+        assertTrue(activity.dispatchKeyEvent(cecBack(KeyEvent.ACTION_UP, releasedAt)))
+        assertEquals("detail", get(activity, "screen"))
+        assertNull(get(activity, "player"))
+
+        activity.dispatchKeyEvent(cecBack(KeyEvent.ACTION_UP, releasedAt + 10L))
+        assertEquals("detail", get(activity, "screen"))
+    }
+
+    @Test
+    fun hdmiBackRequiresAnUncancelledPressFromTheSameInput() = fixture { activity, _, _, _ ->
+        press(activity, KeyEvent.KEYCODE_MENU)
+        val now = android.os.SystemClock.uptimeMillis()
+        activity.dispatchKeyEvent(cecBack(KeyEvent.ACTION_UP, now))
+        assertEquals(true, get(activity, "panel"))
+
+        activity.dispatchKeyEvent(cecBack(KeyEvent.ACTION_DOWN, now + 10))
+        val anotherInput = KeyEvent(now + 10, now + 20, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_BACK,
+            0, 0, 12, 158, KeyEvent.FLAG_FROM_SYSTEM, InputDevice.SOURCE_KEYBOARD)
+        activity.dispatchKeyEvent(anotherInput)
+        activity.dispatchKeyEvent(cecBack(KeyEvent.ACTION_UP, now + 5))
+        assertEquals(true, get(activity, "panel"))
+        activity.dispatchKeyEvent(cecBack(KeyEvent.ACTION_UP, now + 30))
+        assertEquals(false, get(activity, "panel"))
+        assertEquals("player", get(activity, "screen"))
+
+        press(activity, KeyEvent.KEYCODE_MENU)
+        activity.dispatchKeyEvent(cecBack(KeyEvent.ACTION_DOWN, now + 40))
+        val cancelled = cecBack(KeyEvent.ACTION_UP, now + 60)
+        activity.dispatchKeyEvent(KeyEvent.changeFlags(cancelled, cancelled.flags or KeyEvent.FLAG_CANCELED))
+        activity.dispatchKeyEvent(cecBack(KeyEvent.ACTION_UP, now + 70))
+        assertEquals(true, get(activity, "panel"))
+    }
+
+    // Android 9's CEC service independently constructs the press and the release.
+    private fun cecBack(action: Int, time: Long) = KeyEvent(
+        time, time, action, KeyEvent.KEYCODE_BACK, 0, 0, KeyCharacterMap.VIRTUAL_KEYBOARD, 0,
+        KeyEvent.FLAG_FROM_SYSTEM, InputDevice.SOURCE_HDMI,
+    )
 
     @Test
     fun episodePlayerPreloadsSamplesOfTheQueuedMediaItem() = fixture { activity, _, _, _ ->
