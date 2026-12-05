@@ -208,7 +208,9 @@ private class PendingStreamPreparation(
         try {
             job.get((deadline - System.nanoTime()).coerceAtLeast(0L), TimeUnit.NANOSECONDS)
         } catch (_: TimeoutException) {
-            throw InterruptedIOException("deadline reached")
+            throw InterruptedIOException("deadline reached").apply {
+                addSuppressed(PlaybackDiagnosticException("stage=media-index"))
+            }
         } catch (_: InterruptedException) {
             Thread.currentThread().interrupt()
             throw InterruptedIOException("播放准备已取消")
@@ -325,60 +327,56 @@ internal fun openStream(
         null
     }
 
-    var primaryPreparation: PendingStreamPreparation? = null
     var validation: Pair<Rendition, PendingStreamPreparation>? = null
-    val startPrimaryPreparation: ((StreamLadder) -> Unit)? = if (!speculative && allowQualityFallback) {
-        { primary -> primaryPreparation = startPreparation(primary, prepareDeadline) }
-    } else null
-    return try {
-        val modelStartedAt = if (traceStartup) SystemClock.elapsedRealtime() else 0L
-        val ladder = try {
-            try {
-                repository.streamLadderWithCompatibility(id, metadataAhead, speculative,
-                    acceptable = { it.quality <= maxQuality && supportsRendition(it) },
-                    preferredQuality = 1080.takeIf { preferFullHd && maxQuality == it },
-                    onPreferredQualityLookup = startPrimaryPreparation,
-                ) {
-                    val cached = recentSources.find(id, maxQuality, allowQualityFallback)
-                    // Session recovery can invoke this twice; share and close one validation job.
-                    if (cached != null && validation == null) {
-                        val deadline = minOf(prepareDeadline, System.nanoTime() + TimeUnit.SECONDS.toNanos(2))
-                        validation = startPreparation(StreamLadder(listOf(cached)), deadline)?.let { cached to it }
-                    }
-                }
-            } finally {
-                if (traceStartup) Log.d("HGPlayback", "Startup phase=model elapsedMs=${SystemClock.elapsedRealtime() - modelStartedAt}")
+    val modelStartedAt = if (traceStartup) SystemClock.elapsedRealtime() else 0L
+    val ladder = try {
+        repository.streamLadderWithCompatibility(id, metadataAhead, speculative,
+            acceptable = { it.quality <= maxQuality && supportsRendition(it) },
+            preferredQuality = 1080.takeIf { preferFullHd && maxQuality == it }) {
+            val cached = recentSources.find(id, maxQuality, allowQualityFallback)
+            // Session recovery can invoke this callback twice; share and close one validation job.
+            if (cached != null && validation == null) {
+                val deadline = minOf(prepareDeadline, System.nanoTime() + TimeUnit.SECONDS.toNanos(2))
+                validation = startPreparation(StreamLadder(listOf(cached)), deadline)?.let { cached to it }
             }
-        } catch (problem: IOException) {
-            RequestScope.ensureActive()
-            if (problem is PlaybackSourceException) recentSources.forget(id)
-            val modelsEmpty = problem is EmptyPlaybackResponseException && problem.allPlaybackModelsEmpty
-            val backupTimedOut = problem.isPlaybackTimeout() &&
-                problem.suppressed.any { it is EmptyPlaybackResponseException }
-            if (speculative || (!modelsEmpty && !backupTimedOut)) throw problem
-            val (cached, pending) = validation ?: throw problem
-            if (recentSources.find(id, maxQuality, allowQualityFallback) !== cached) throw problem
-            val recovered = try {
-                pending.take()
-            } catch (_: IOException) {
-                RequestScope.ensureActive()
-                null
-            }
-            if (recovered == null) {
-                recentSources.forget(id, cached)
-                problem.addSuppressed(PlaybackDiagnosticException("recent-source=unavailable"))
-                throw problem
-            }
-            if (recentSources.find(id, maxQuality, allowQualityFallback) !== cached) {
-                recovered.close()
-                throw problem
-            }
-            Log.i("HongguoTV", "Opened recently verified playback source")
-            return recovered
-        } finally {
-            validation?.second?.close()
+        }.also {
+            if (traceStartup) Log.d("HGPlayback", "Startup phase=model elapsedMs=${SystemClock.elapsedRealtime() - modelStartedAt}")
         }
+    } catch (problem: IOException) {
+        RequestScope.ensureActive()
+        if (problem is PlaybackSourceException) recentSources.forget(id)
+        val modelsEmpty = problem is EmptyPlaybackResponseException && problem.allPlaybackModelsEmpty
+        val backupTimedOut = problem.isPlaybackTimeout() &&
+            problem.suppressed.any { it is EmptyPlaybackResponseException }
+        if (speculative || (!modelsEmpty && !backupTimedOut)) throw problem
+        val (cached, pending) = validation ?: throw problem
+        if (recentSources.find(id, maxQuality, allowQualityFallback) !== cached) throw problem
+        val recovered = try {
+            pending.take()
+        } catch (_: IOException) {
+            RequestScope.ensureActive()
+            null
+        }
+        if (recovered == null) {
+            recentSources.forget(id, cached)
+            problem.addSuppressed(PlaybackDiagnosticException("recent-source=unavailable"))
+            throw problem
+        }
+        if (recentSources.find(id, maxQuality, allowQualityFallback) !== cached) {
+            recovered.close()
+            throw problem
+        }
+        Log.i("HongguoTV", "Opened recently verified playback source")
+        return recovered
+    } finally {
+        validation?.second?.close()
+    }
 
+    // When both addresses are available, validate the primary during the bounded HD check.
+    val primaryPreparation = if (!speculative && allowQualityFallback && ladder.qualityUpgrades.isNotEmpty()) {
+        startPreparation(ladder, prepareDeadline)
+    } else null
+    return primaryPreparation.use { pending ->
         val upgrade = if (ladder.qualityUpgrades.isEmpty()) null else {
             try {
                 RequestScope.withDeadline(System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(1500)) {
@@ -390,11 +388,10 @@ internal fun openStream(
                 null
             }
         }
-        val pending = primaryPreparation
         val opened = upgrade ?: if (pending == null) prepare(ladder) else pending.take()
-        opened?.also { result -> result.rendition?.let { recentSources.remember(id, it, maxQuality, allowQualityFallback) } }
-    } finally {
-        primaryPreparation?.close()
+        opened?.also { result ->
+            result.rendition?.let { recentSources.remember(id, it, maxQuality, allowQualityFallback) }
+        }
     }
 }
 

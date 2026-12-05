@@ -60,7 +60,7 @@ class PlaybackCodedSizeTest {
         assertNotNull(cache.find("101", 1080))
     }
 
-    @Test fun fullHdLookupOverlapsPrimaryPreparationAndChecksTheRealTrack() {
+    @Test fun fullHdAndPrimaryIndexesArePreparedTogetherAfterTheModelIsReady() {
         for (highWidth in listOf(1080, 720, null)) {
             val paths = CopyOnWriteArrayList<String>()
             val primaryRequested = CountDownLatch(1)
@@ -69,13 +69,16 @@ class PlaybackCodedSizeTest {
                 val path = request.url.encodedPath
                 paths += path
                 val response = Response.Builder().request(request).protocol(Protocol.HTTP_1_1).message("fixture")
+                if (path == "/high") {
+                    assertTrue("Primary media should start before the 1080P index returns",
+                        primaryRequested.await(1, TimeUnit.SECONDS))
+                }
                 when {
                     path.endsWith("/video_model/v1/") -> response.code(200).body("""
                         {"data":{"video_model":{"video_list":[{"vwidth":720,"vheight":1280,"codec_type":"h265","main_url":"https://cdn.example.test/low"}]}}}
                     """.trimIndent().toResponseBody()).build()
                     path.endsWith("/multi_video_model/v1/") -> {
-                        assertTrue("Primary media should start before the optional model returns",
-                            primaryRequested.await(1, TimeUnit.SECONDS))
+                        assertEquals("Model lookup should finish before media preparation", 1L, primaryRequested.count)
                         response.code(200).body("""
                             {"code":0,"data":{"video_model_data":{"101":{"video_model":{"video_list":[{"vwidth":1080,"vheight":1920,"codec_type":"h265","main_url":"https://cdn.example.test/high"}]}}}}}
                         """.trimIndent().toResponseBody()).build()
