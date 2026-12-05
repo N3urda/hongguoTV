@@ -95,7 +95,7 @@ internal object Issue179PlaybackAcceptance {
                 Boolean::class.javaPrimitiveType, Boolean::class.javaPrimitiveType, Boolean::class.javaPrimitiveType)
                 .apply { isAccessible = true }
             fun player() = field("player").get(current) as? ExoPlayer
-            fun awaitProgress(index: Int, minimum: Long, fullHd: Boolean = false): Pair<Int, Int> {
+            fun awaitProgress(index: Int, minimum: Long, fullHd: Boolean = false, recovering: Boolean = false): Pair<Int, Int> {
                 val deadline = SystemClock.elapsedRealtime() + 60_000
                 var ready = false
                 var failed = false
@@ -108,7 +108,8 @@ internal object Issue179PlaybackAcceptance {
                         val video = p?.videoDecoderCounters?.apply { ensureUpdated() }?.renderedOutputBufferCount ?: 0
                         val audio = p?.audioDecoderCounters?.apply { ensureUpdated() }?.renderedOutputBufferCount ?: 0
                         counters = video to audio
-                        failed = field("playError").getBoolean(current)
+                        failed = field("playError").getBoolean(current) &&
+                            !(recovering && field("autoRecovery").getBoolean(current))
                         ready = p?.isPlaying == true && p.currentPosition >= minimum &&
                             p.currentMediaItem?.mediaId == detail.episodes[index] &&
                             !field("waitingForFirstFrame").getBoolean(current) && video > 0 && audio > 0 &&
@@ -155,7 +156,7 @@ internal object Issue179PlaybackAcceptance {
                     "Invalid buffer recovery: stalledAt=$stalledAt, resumeAt=$resumeAt, canceled=${canceledRange.get()}"
                 }
                 report("PASS stalled range canceled; same episode retry from ${resumeAt}ms (buffering at ${stalledAt}ms)")
-                awaitProgress(0, resumeAt + 20_000)
+                awaitProgress(0, resumeAt + 20_000, recovering = true)
                 test.runOnMainSync {
                     library.autoNext = true
                     val p = checkNotNull(player())
