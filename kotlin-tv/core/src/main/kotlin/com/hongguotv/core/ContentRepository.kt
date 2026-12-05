@@ -992,6 +992,7 @@ constructor(
         speculative: Boolean = false,
         acceptable: (Rendition) -> Boolean = { true },
         preferredQuality: Int? = null,
+        onPreferredQualityLookup: ((StreamLadder) -> Unit)? = null,
         onPrimaryEmpty: (() -> Unit)? = null,
     ): StreamLadder =
         RequestScope.withDeadline(System.nanoTime() + TimeUnit.SECONDS.toNanos(if (speculative) 2 else 8)) {
@@ -1000,7 +1001,8 @@ constructor(
             val pinnedHost = PlaybackRoutePreference.host()
             val pinnedRoute = pinnedHost?.let { PlaybackRoutes.Route(single = false, host = it) }
             fun read(identity: PlaybackDeviceSession.Profile): StreamLadder = try {
-                mobileStreamLadder(id, identity, speculative, acceptable, preferredQuality, onPrimaryEmpty, pinnedHost).also {
+                mobileStreamLadder(id, identity, speculative, acceptable, preferredQuality,
+                    onPreferredQualityLookup, onPrimaryEmpty, pinnedHost).also {
                     RequestScope.ensureActive()
                     if (!speculative && pinnedRoute != null) identity.routes.success(pinnedRoute, clock())
                     identity.recordPlayableModel()
@@ -1031,6 +1033,7 @@ constructor(
         speculative: Boolean,
         acceptable: (Rendition) -> Boolean,
         preferredQuality: Int?,
+        onPreferredQualityLookup: ((StreamLadder) -> Unit)?,
         onPrimaryEmpty: (() -> Unit)?,
         pinnedHost: String?,
     ): StreamLadder {
@@ -1041,7 +1044,7 @@ constructor(
                 .let { ladder ->
                     profile.recordPlayablePrimaryModel()
                     if (preferredQuality == null || ladder.renditions.any { it.quality == preferredQuality && acceptable(it) }) ladder
-                    else addPreferredQuality(ladder, id, profile, pinnedHost, preferredQuality, acceptable)
+                    else addPreferredQuality(ladder, id, profile, pinnedHost, preferredQuality, acceptable, onPreferredQualityLookup)
                 }
         } catch (primary: IOException) {
             RequestScope.ensureActive()
@@ -1133,12 +1136,14 @@ constructor(
         pinnedHost: String?,
         preferredQuality: Int,
         acceptable: (Rendition) -> Boolean,
+        onPreferredQualityLookup: ((StreamLadder) -> Unit)?,
     ): StreamLadder {
         val now = System.nanoTime()
         val limit = RequestScope.deadlineAtMost(now + TimeUnit.MILLISECONDS.toNanos(1200))
         if (limit - now < TimeUnit.MILLISECONDS.toNanos(200)) return ladder
         // The single-episode POST can supply only 720P while the existing tab GET has 1080P.
         // This optional lookup cannot replace a playable response with a failed one.
+        onPreferredQualityLookup?.invoke(ladder)
         return try {
             RequestScope.withDeadline(limit) {
                 val host = pinnedHost ?: PlayRetryPlan.host(0)

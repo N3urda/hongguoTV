@@ -3,6 +3,9 @@ package com.hongguotv.nativeapp
 import com.hongguotv.core.ContentRepository
 import com.hongguotv.core.VideoTracks
 import java.nio.ByteBuffer
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Response
@@ -57,9 +60,10 @@ class PlaybackCodedSizeTest {
         assertNotNull(cache.find("101", 1080))
     }
 
-    @Test fun fullHdLookupChecksTheRealTrackAndKeepsThePrimaryWhenTheUpgradeFails() {
+    @Test fun fullHdLookupOverlapsPrimaryPreparationAndChecksTheRealTrack() {
         for (highWidth in listOf(1080, 720, null)) {
-            val paths = mutableListOf<String>()
+            val paths = CopyOnWriteArrayList<String>()
+            val primaryRequested = CountDownLatch(1)
             val http = OkHttpClient.Builder().addInterceptor { chain ->
                 val request = chain.request()
                 val path = request.url.encodedPath
@@ -69,11 +73,16 @@ class PlaybackCodedSizeTest {
                     path.endsWith("/video_model/v1/") -> response.code(200).body("""
                         {"data":{"video_model":{"video_list":[{"vwidth":720,"vheight":1280,"codec_type":"h265","main_url":"https://cdn.example.test/low"}]}}}
                     """.trimIndent().toResponseBody()).build()
-                    path.endsWith("/multi_video_model/v1/") -> response.code(200).body("""
-                        {"code":0,"data":{"video_model_data":{"101":{"video_model":{"video_list":[{"vwidth":1080,"vheight":1920,"codec_type":"h265","main_url":"https://cdn.example.test/high"}]}}}}}
-                    """.trimIndent().toResponseBody()).build()
+                    path.endsWith("/multi_video_model/v1/") -> {
+                        assertTrue("Primary media should start before the optional model returns",
+                            primaryRequested.await(1, TimeUnit.SECONDS))
+                        response.code(200).body("""
+                            {"code":0,"data":{"video_model_data":{"101":{"video_model":{"video_list":[{"vwidth":1080,"vheight":1920,"codec_type":"h265","main_url":"https://cdn.example.test/high"}]}}}}}
+                        """.trimIndent().toResponseBody()).build()
+                    }
                     path == "/high" && highWidth == null -> response.code(503).body("".toResponseBody()).build()
                     else -> {
+                        if (path == "/low") primaryRequested.countDown()
                         val bytes = if (path == "/high" && highWidth == 1080) video(1080, 1920) else video(720, 1280)
                         response.code(206).header("Content-Range", "bytes 0-${bytes.lastIndex}/${bytes.size}")
                             .body(bytes.toResponseBody()).build()
@@ -89,8 +98,8 @@ class PlaybackCodedSizeTest {
                 assertEquals(expected, it.rendition?.quality)
                 assertEquals(expected, it.track?.width)
             }
-            assertEquals(listOf("/novel/player/video_model/v1/", "/reading/bookapi/video_tab/multi_video_model/v1/",
-                "/high") + if (available) emptyList() else listOf("/low"), paths)
+            assertEquals(listOf("/high", "/low", "/novel/player/video_model/v1/",
+                "/reading/bookapi/video_tab/multi_video_model/v1/"), paths.sorted())
         }
     }
     private fun qualityFixture(
