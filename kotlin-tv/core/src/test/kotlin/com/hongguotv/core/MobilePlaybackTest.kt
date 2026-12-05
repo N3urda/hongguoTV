@@ -280,7 +280,7 @@ class MobilePlaybackTest {
         assertEquals("mobile-model=200/0B", (primary.suppressed.single() as PlaybackDiagnosticException).detail)
         val tab = error.suppressed.filterIsInstance<PlaybackDiagnosticException>().single()
         assertTrue(tab.detail.startsWith("video-tab ") && tab.detail.endsWith("=timeout"))
-        assertEquals(listOf("POST", "GET", "GET"), requests.map { it.method })
+        assertEquals(listOf("POST", "GET", "GET", "GET"), requests.map { it.method })
     }
 
     @Test fun tabDeadlineUsesAnAlternateWithinTheSamePlaybackDeadline() {
@@ -345,7 +345,7 @@ class MobilePlaybackTest {
         val emptyResponses = error.suppressed.filterIsInstance<EmptyPlaybackResponseException>()
         assertEquals(2, emptyResponses.size)
         assertTrue(emptyResponses.none { it.allPlaybackModelsEmpty })
-        assertEquals(listOf("POST", "GET", "GET"), requests.map { it.method })
+        assertEquals(listOf("POST", "GET", "GET", "GET"), requests.map { it.method })
     }
 
     @Test fun tabDenialDoesNotTryAnAlternateHost() {

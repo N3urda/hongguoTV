@@ -71,6 +71,10 @@ class ThemeUsabilityTest {
                 TvStyle.select(activity, palette)
                 updater.show(null)
                 val dialog = ShadowAlertDialog.getLatestAlertDialog()
+                val panelId = dialog.context.resources.getIdentifier("parentPanel", "id", "android")
+                val panel = dialog.findViewById<View>(panelId)
+                val surface = panel.background as android.graphics.drawable.GradientDrawable
+                assertEquals(palette.surface, surface.color!!.defaultColor)
                 val checkbox = views(dialog.window!!.decorView).filterIsInstance<CheckBox>().single()
                 assertEquals(palette.text, checkbox.currentTextColor)
                 assertEquals(palette.accent, checkbox.buttonTintList!!.getColorForState(

@@ -1,5 +1,7 @@
 package com.hongguotv.nativeapp
 
+import android.view.InputDevice
+import android.view.KeyCharacterMap
 import android.view.KeyEvent
 import android.view.View
 import android.widget.LinearLayout
@@ -311,6 +313,53 @@ class PlaybackQueueTest {
     }
 
     @Test
+    fun hdmiCecReleaseWithItsOwnTimestampExitsFullscreenExactlyOnce() = fixture { activity, _, _, _ ->
+        blockDuplicateMetadataRequests(activity)
+        (get(activity, "hud") as View).visibility = View.GONE
+        val pressedAt = android.os.SystemClock.uptimeMillis()
+        val releasedAt = pressedAt + 80L
+        assertTrue(activity.dispatchKeyEvent(cecBack(KeyEvent.ACTION_DOWN, pressedAt)))
+        assertEquals("player", get(activity, "screen"))
+        assertTrue(activity.dispatchKeyEvent(cecBack(KeyEvent.ACTION_UP, releasedAt)))
+        assertEquals("detail", get(activity, "screen"))
+        assertNull(get(activity, "player"))
+
+        activity.dispatchKeyEvent(cecBack(KeyEvent.ACTION_UP, releasedAt + 10L))
+        assertEquals("detail", get(activity, "screen"))
+    }
+
+    @Test
+    fun hdmiBackRequiresAnUncancelledPressFromTheSameInput() = fixture { activity, _, _, _ ->
+        press(activity, KeyEvent.KEYCODE_MENU)
+        val now = android.os.SystemClock.uptimeMillis()
+        activity.dispatchKeyEvent(cecBack(KeyEvent.ACTION_UP, now))
+        assertEquals(true, get(activity, "panel"))
+
+        activity.dispatchKeyEvent(cecBack(KeyEvent.ACTION_DOWN, now + 10))
+        val anotherInput = KeyEvent(now + 10, now + 20, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_BACK,
+            0, 0, 12, 158, KeyEvent.FLAG_FROM_SYSTEM, InputDevice.SOURCE_KEYBOARD)
+        activity.dispatchKeyEvent(anotherInput)
+        activity.dispatchKeyEvent(cecBack(KeyEvent.ACTION_UP, now + 5))
+        assertEquals(true, get(activity, "panel"))
+        activity.dispatchKeyEvent(cecBack(KeyEvent.ACTION_UP, now + 30))
+        assertEquals(false, get(activity, "panel"))
+        assertEquals("player", get(activity, "screen"))
+
+        press(activity, KeyEvent.KEYCODE_MENU)
+        activity.dispatchKeyEvent(cecBack(KeyEvent.ACTION_DOWN, now + 40))
+        val cancelled = cecBack(KeyEvent.ACTION_UP, now + 60)
+        activity.dispatchKeyEvent(KeyEvent.changeFlags(cancelled, cancelled.flags or KeyEvent.FLAG_CANCELED))
+        activity.dispatchKeyEvent(cecBack(KeyEvent.ACTION_UP, now + 70))
+        assertEquals(true, get(activity, "panel"))
+    }
+
+    // Android 9's CEC service independently constructs the press and the release.
+    private fun cecBack(action: Int, time: Long) = KeyEvent(
+        time, time, action, KeyEvent.KEYCODE_BACK, 0, 0, KeyCharacterMap.VIRTUAL_KEYBOARD, 0,
+        KeyEvent.FLAG_FROM_SYSTEM, InputDevice.SOURCE_HDMI,
+    )
+
+    @Test
     fun episodePlayerPreloadsSamplesOfTheQueuedMediaItem() = fixture { activity, _, _, _ ->
         set(activity, "player", null)
         val player = invoke(activity, "ensurePlayer") as ExoPlayer
@@ -562,6 +611,61 @@ class PlaybackQueueTest {
     }
 
     @Test
+    fun stalledMidEpisodeBufferingKeepsPositionAndDiscardsTheFailedSource() = fixture { activity, fake, library, opened ->
+        set(activity, "video", opened.video)
+        set(activity, "currentRendition", opened.rendition)
+        val recent = get(activity, "recentPlaybackSources") as PlaybackSourceCache
+        recent.remember("101", checkNotNull(opened.rendition), library.maxQuality)
+        val budget = get(activity, "recovery") as RecoveryBudget
+        assertTrue(budget.consume())
+        fake.position = 12_500
+        fake.bufferedPosition = 12_500
+        fake.state = Player.STATE_BUFFERING
+        (get(activity, "tick") as Runnable).run()
+        ShadowLooper.idleMainLooper(12, TimeUnit.SECONDS)
+        fake.bufferedPosition += 400
+        ShadowLooper.idleMainLooper(12, TimeUnit.SECONDS)
+        assertEquals(false, get(activity, "playError"))
+        fake.playing = false
+        ShadowLooper.idleMainLooper(25, TimeUnit.SECONDS)
+        assertEquals(false, get(activity, "playError"))
+        fake.playing = true
+        ShadowLooper.idleMainLooper(20, TimeUnit.SECONDS)
+        assertEquals(false, get(activity, "playError"))
+        ShadowLooper.idleMainLooper(1, TimeUnit.SECONDS)
+
+        assertEquals(true, get(activity, "playError"))
+        assertEquals(12_500L, get(activity, "retryPosition"))
+        assertTrue((get(activity, "lastPlaybackDetail") as String).contains("stage=media-buffer"))
+        assertNull(recent.find("101", library.maxQuality))
+        assertTrue(fake.calls.contains("stop"))
+        assertEquals(1, budget.attempts)
+    }
+
+    @Test
+    fun reconnectingAfterPreparationDeadlineStillSchedulesRecovery() = fixture { activity, _, _, _ ->
+        val manager = NetworkCompat.manager(activity)
+        val shadow = org.robolectric.Shadows.shadowOf(manager)
+        val network = checkNotNull(manager.activeNetwork)
+        val active = checkNotNull(manager.activeNetworkInfo)
+        val capabilities = org.robolectric.shadows.ShadowNetworkCapabilities.newInstance()
+        org.robolectric.Shadows.shadowOf(capabilities).addCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        shadow.setNetworkCapabilities(network, capabilities)
+        shadow.setActiveNetworkInfo(null)
+        try {
+            invoke(activity, "playerFailure", java.net.SocketTimeoutException())
+            assertTrue((get(activity, "playbackText") as TextView).text.contains("网络已断开"))
+            ShadowLooper.idleMainLooper(26, TimeUnit.SECONDS)
+            shadow.setActiveNetworkInfo(active)
+            invoke(activity, "scheduleRecovery")
+            assertEquals(true, get(activity, "retryPending"))
+            assertEquals(0, (get(activity, "recovery") as RecoveryBudget).attempts)
+        } finally {
+            shadow.setActiveNetworkInfo(active)
+        }
+    }
+
+    @Test
     fun downDownUpCoalescesToOneQueuedTransitionAndLongPressDoesNotSkip() = fixture { activity, fake, library, _ ->
         val hud = get(activity, "hud") as LinearLayout
         hud.visibility = View.GONE
@@ -602,14 +706,14 @@ class PlaybackQueueTest {
     }
 
     @Test
-    fun confirmPausesOpensMenuAndItsReleaseCannotClickResume() = fixture { activity, fake, library, _ ->
+    fun confirmPausesOpensMenuAndItsReleaseCannotClickResume() = fixture { activity, fake, _, _ ->
         press(activity, KeyEvent.KEYCODE_DPAD_CENTER, repeats = 5)
         assertFalse(fake.playing)
         assertEquals(true, get(activity, "panel"))
         val controls = get(activity, "controls") as LinearLayout
         val primary = controls.getChildAt(0) as LinearLayout
         assertEquals(
-            listOf("播放", "选集", "倍速 1×", "清晰度 ${library.maxQuality}P", "弹幕设置", "本集评论", "更多设置"),
+            listOf("播放", "选集", "倍速 1×", "清晰度", "弹幕设置", "本集评论", "更多设置"),
             (0 until primary.childCount).map { (primary.getChildAt(it) as TextView).text.toString() },
         )
         assertTrue(primary.getChildAt(0).hasFocus())
@@ -628,7 +732,7 @@ class PlaybackQueueTest {
         assertEquals(4, primary.childCount)
         assertEquals(3, secondary.childCount)
         val quality = primary.findViewWithTag<TextView>("quality")
-        assertEquals("清晰度 ${library.maxQuality}P", quality.contentDescription)
+        assertEquals("清晰度", quality.contentDescription)
         assertFalse(quality.isFocusableInTouchMode)
         assertTrue(quality.performClick())
         val dialog = org.robolectric.shadows.ShadowDialog.getLatestDialog()

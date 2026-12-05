@@ -35,8 +35,16 @@ private fun Throwable.isPlaybackTimeout(): Boolean =
 /** 只展示已知错误类别，不把响应正文、媒体地址或查询凭据带到界面和日志。 */
 internal fun playbackFailureSummary(problem: Throwable): String {
     val causes = generateSequence(problem) { it.cause }.take(8).toList()
-    if (causes.any { it is PlaybackDeviceRegistrationException })
+    if (causes.any { it is PlaybackDeviceRegistrationException }) {
+        if (causes.any { it is UnknownHostException })
+            return "无法解析播放注册域名，请检查电视 DNS 或广告过滤"
+        if (causes.any { it is SSLException }) return "无法安全连接播放注册服务，请检查网络和系统时间"
+        if (causes.any { it is EmptyPlaybackResponseException }) return "播放注册服务返回空响应，请稍后重试"
+        causes.filterIsInstance<ContentHttpException>().firstOrNull()?.let {
+            return "播放设备注册失败（HTTP ${it.statusCode}）"
+        }
         return "播放设备注册失败"
+    }
     if (causes.any { it is NoPlayableQualityException })
         return "本集没有符合当前清晰度和解码能力的片源，可尝试其他集数或解码方式"
     if (causes.any { it is EmptyPlaybackResponseException }) return "播放信息接口返回空响应"
@@ -57,6 +65,7 @@ internal fun playbackFailureSummary(problem: Throwable): String {
             "播放请求已取消",
             "播放准备已取消",
             "视频首帧超时",
+            "视频缓冲超时",
             "视频分段范围不匹配",
             "视频资源已变化，请重试",
             "备用视频资源的索引与当前集不一致",
@@ -262,9 +271,14 @@ internal fun openStream(
     metadataAhead: List<String> = emptyList(),
     speculative: Boolean = false,
     allowQualityFallback: Boolean = true,
+    preferFullHd: Boolean = false,
     supportsTrack: (VideoTracks.Track?) -> Boolean,
 ): OpenedStream? {
-    fun prepare(ladder: StreamLadder): OpenedStream? {
+    fun prepare(
+        ladder: StreamLadder,
+        availableTiers: List<Rendition> = ladder.renditions,
+        requireFullHd: Boolean = false,
+    ): OpenedStream? {
         var rejectedTrack: VideoTracks.Track? = null
         // Choose the source tier BEFORE device filtering. A rejected high tier must not silently
         // become a lower tier when the user disabled automatic quality changes.
@@ -278,11 +292,12 @@ internal fun openStream(
                 RequestScope.ensureActive()
                 val track = video.trackInfo()
                 rejectedTrack = track ?: rejectedTrack
-                val withinQuality = track == null || minOf(track.width, track.height) <= maxQuality
+                val shortEdge = track?.let { minOf(it.width, it.height) }
+                val withinQuality = if (requireFullHd) shortEdge == 1080 else shortEdge == null || shortEdge <= maxQuality
                 if (withinQuality && supportsTrack(track)) {
                     val openedRendition = if (video.info.url == rendition.url) rendition
                     else rendition.copy(url = video.info.url, backupUrl = video.info.backupUrl)
-                    return OpenedStream(video, openedRendition, ladder.renditions, track)
+                    return OpenedStream(video, openedRendition, availableTiers, track)
                 }
                 Log.i(
                     "HongguoTV",
@@ -292,6 +307,7 @@ internal fun openStream(
                 video.close()
             } catch (error: Exception) {
                 video.close()
+                if (error is IOException) error.addSuppressed(PlaybackDiagnosticException("stage=media-index"))
                 throw error
             }
         }
@@ -303,7 +319,8 @@ internal fun openStream(
     val prepareDeadline = RequestScope.deadlineAtMost(Long.MAX_VALUE)
     val ladder = try {
         repository.streamLadderWithCompatibility(id, metadataAhead, speculative,
-            acceptable = { it.quality <= maxQuality && supportsRendition(it) }) {
+            acceptable = { it.quality <= maxQuality && supportsRendition(it) },
+            preferredQuality = 1080.takeIf { preferFullHd && maxQuality == it }) {
             val cached = recentSources.find(id, maxQuality, allowQualityFallback)
             // Session recovery can invoke this callback twice; share and close one validation job.
             if (cached != null && validation == null) {
@@ -341,7 +358,18 @@ internal fun openStream(
     } finally {
         validation?.close()
     }
-    return prepare(ladder)?.also { opened ->
+    val upgrade = if (ladder.qualityUpgrades.isEmpty()) null else {
+        try {
+            RequestScope.withDeadline(System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(1500)) {
+                prepare(StreamLadder(ladder.qualityUpgrades), ladder.renditions + ladder.qualityUpgrades, requireFullHd = true)
+            }
+        } catch (problem: IOException) {
+            RequestScope.ensureActive()
+            if (!allowQualityFallback) throw problem
+            null
+        }
+    }
+    return (upgrade ?: prepare(ladder))?.also { opened ->
         opened.rendition?.let { recentSources.remember(id, it, maxQuality, allowQualityFallback) }
     }
 }

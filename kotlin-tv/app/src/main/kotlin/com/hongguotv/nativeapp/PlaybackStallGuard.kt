@@ -1,14 +1,35 @@
 // SPDX-License-Identifier: GPL-3.0-only
 package com.hongguotv.nativeapp
 
-/** Detect silent decoder stalls only while buffered video should be rendering. */
+/** Detect a decoder stall or a buffer that stops filling during playback. */
 internal class PlaybackStallGuard(private val timeoutMs: Long = 20_000) {
+    private data class BufferProgress(val positionMs: Long, val bufferedMs: Long, val since: Long)
+
     private var episode = ""
     private var lastFrameSample: Pair<Int?, Long>? = null
+    private var bufferProgress: BufferProgress? = null
     private var lastProgressAt = 0L
     private var recoveries = 0
 
-    fun suspendObservation() { lastFrameSample = null }
+    fun suspendObservation() {
+        lastFrameSample = null
+        bufferProgress = null
+    }
+
+    fun bufferingStalled(now: Long, positionMs: Long, bufferedMs: Long, eligible: Boolean): Boolean {
+        if (!eligible) {
+            bufferProgress = null
+            return false
+        }
+        val previous = bufferProgress
+        if (previous == null || positionMs != previous.positionMs || bufferedMs > previous.bufferedMs) {
+            bufferProgress = BufferProgress(positionMs, bufferedMs, now)
+            return false
+        }
+        if (now - previous.since < timeoutMs) return false
+        bufferProgress = null
+        return true
+    }
 
     fun offer(episodeId: String, now: Long, frames: Int?, eligible: Boolean, videoFrameSequence: Long = 0L): Boolean {
         if (episodeId != episode) {

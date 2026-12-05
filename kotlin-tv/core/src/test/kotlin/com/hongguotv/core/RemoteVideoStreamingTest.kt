@@ -163,6 +163,15 @@ class RemoteVideoStreamingTest {
 
     @Test
     fun continuesAnInterruptedRangeFromTheNextByteAfterVerifyingTheBackupIndex() {
+        assertBackupContinuesAfter(SocketTimeoutException("fixture read timeout"))
+    }
+
+    @Test
+    fun aTruncatedHttpBodyContinuesOnTheVerifiedBackup() {
+        assertBackupContinuesAfter(java.net.ProtocolException("unexpected end of stream"))
+    }
+
+    private fun assertBackupContinuesAfter(interruption: IOException) {
         val file = fixture()
         val requests = mutableListOf<Pair<String, String?>>()
         val http = OkHttpClient.Builder().addInterceptor { chain ->
@@ -177,7 +186,7 @@ class RemoteVideoStreamingTest {
                 private var readOnce = false
 
                 override fun read(sink: okio.Buffer, byteCount: Long): Long {
-                    if (readOnce) throw SocketTimeoutException("fixture read timeout")
+                    if (readOnce) throw interruption
                     readOnce = true
                     return super.read(sink, minOf(5L, byteCount))
                 }

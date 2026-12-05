@@ -20,6 +20,8 @@ class LivePlaybackInstrumentation : Instrumentation() {
     private var issue102Samples = false
     private var issue144Samples = false
     private var issue179Samples = false
+    private var issue187Samples = false
+    private var issue168Samples = false
     private var decoderStability = false
     private var lowMemoryProfile = false
     private var hevcRecovery = false
@@ -30,6 +32,8 @@ class LivePlaybackInstrumentation : Instrumentation() {
         issue102Samples = arguments?.getString("issue102Samples") == "true"
         issue144Samples = arguments?.getString("issue144Samples") == "true"
         issue179Samples = arguments?.getString("issue179Samples") == "true"
+        issue187Samples = arguments?.getString("issue187Samples") == "true"
+        issue168Samples = arguments?.getString("issue168Samples") == "true"
         decoderStability = arguments?.getString("decoderStability") == "true"
         lowMemoryProfile = arguments?.getString("lowMemoryProfile") == "true"
         hevcRecovery = arguments?.getString("hevcRecovery") == "true"
@@ -43,6 +47,8 @@ class LivePlaybackInstrumentation : Instrumentation() {
         audioProbeArgs?.let { AudioPlaybackAcceptance.run(this, it); return }
         if (decoderStability) { DecoderStabilityAcceptance.run(this, lowMemoryProfile, hevcRecovery, softwareOverload); return }
         if (issue144Samples) { Issue144DirectoryAcceptance.run(this); return }
+        if (issue187Samples) { Issue179PlaybackAcceptance.run(this, fullHdAndTouch = true); return }
+        if (issue168Samples) { Issue179PlaybackAcceptance.run(this, stallDuringPlayback = true); return }
         if (issue179Samples) { Issue179PlaybackAcceptance.run(this); return }
         if (issue102Samples) { Issue102PlaybackAcceptance.run(this); return }
         val result = Bundle()
