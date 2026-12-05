@@ -106,6 +106,40 @@ class TvTools(private val activity: Activity) {
         next.getButton(AlertDialog.BUTTON_NEGATIVE).requestFocus()
     }
 
+    fun chooseForDeletion(title: String, labels: List<String>, anchor: View?, onChoice: (List<Int>) -> Unit) {
+        if (labels.isEmpty()) return
+        val checked = BooleanArray(labels.size)
+        lateinit var next: AlertDialog
+        fun updateButtons() {
+            next.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled = checked.any { it }
+            next.getButton(AlertDialog.BUTTON_NEUTRAL).text = if (checked.all { it }) "取消全选" else "全选"
+        }
+        next = AlertDialog.Builder(activity)
+            .setTitle(title)
+            .setMultiChoiceItems(labels.toTypedArray(), checked) { _, index, value ->
+                checked[index] = value
+                updateButtons()
+            }
+            .setNegativeButton("取消", null)
+            .setNeutralButton("全选", null)
+            .setPositiveButton("删除所选", null)
+            .create()
+        open(next, anchor)
+        next.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
+            val selectAll = !checked.all { it }
+            checked.fill(selectAll)
+            for (index in checked.indices) next.listView.setItemChecked(index, selectAll)
+            updateButtons()
+        }
+        next.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            val selection = checked.indices.filter { checked[it] }
+            next.dismiss()
+            onChoice(selection)
+        }
+        updateButtons()
+        next.listView.requestFocus()
+    }
+
     fun choose(
         title: String,
         labels: List<String>,

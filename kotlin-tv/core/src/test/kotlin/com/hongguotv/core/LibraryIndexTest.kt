@@ -109,6 +109,19 @@ class LibraryIndexTest {
     }
 
     @Test
+    fun `batch deletion removes only selected local progress and watched flags`() {
+        val state = LibraryIndex(data().copy(watched = setOf("1", "2", "3")))
+        state.removeHistory(setOf("1", "2"))
+        assertEquals(198, state.history().size)
+        assertNull(state.progress("1"))
+        assertNull(state.progress("2"))
+        assertNotNull(state.progress("3"))
+        assertEquals(setOf("3"), state.watched())
+        assertTrue(state.favorite("1"))
+        assertTrue(state.favorite("2"))
+    }
+
+    @Test
     fun `malformed rows do not discard valid records`() {
         val favoriteJson = "[null,{},${series(1).toJson()},false]"
         val state =

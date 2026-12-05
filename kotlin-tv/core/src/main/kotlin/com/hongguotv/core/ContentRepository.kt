@@ -726,7 +726,9 @@ constructor(
                 "https://api5-normal-sinfonlinec.fqnovel.com/reading/bookapi/multi-detail/v1/",
                 VendorConstants.device + mapOf("book_id" to batch.joinToString(","), "book_type" to "2"),
             )
-            val rows = Producers.parse(JSONObject(text(signed.url, signed))).filterKeys { it in batch }
+            val body = text(signed.url, signed)
+            if (body.isBlank()) throw EmptyProducerResponseException()
+            val rows = Producers.parse(JSONObject(body)).filterKeys { it in batch }
             result.putAll(rows)
             synchronized(producerCredits) {
                 producerCredits.putAll(rows)

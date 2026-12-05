@@ -7,6 +7,7 @@ import org.json.JSONObject
 data class Producer(val id: String, val name: String)
 data class ProducerCredit(val producer: Producer, val series: Series)
 data class ProducerPage(val items: List<Series>, val hasMore: Boolean)
+class EmptyProducerResponseException : IOException("制作方接口返回空内容")
 
 /** The content provider's media_id is NOT a social-profile user_id. */
 object Producers {

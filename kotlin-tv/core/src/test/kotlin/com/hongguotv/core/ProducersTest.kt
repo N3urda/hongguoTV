@@ -65,4 +65,12 @@ class ProducersTest {
         assertEquals(Producer("456", "制作方甲"), repo.producer("123"))
         assertEquals(2, requests)
     }
+
+    @Test fun emptyProducerResponseCanBeRetried() {
+        var requests = 0
+        val repo = repository { if (++requests == 1) "" else metadata() }
+        assertThrows(EmptyProducerResponseException::class.java) { repo.producer("123") }
+        assertEquals(Producer("456", "制作方甲"), repo.producer("123"))
+        assertEquals(2, requests)
+    }
 }
