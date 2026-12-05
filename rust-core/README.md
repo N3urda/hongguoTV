@@ -16,7 +16,7 @@ let decoded = media.decode_chunk(absolute_offset, &chunk)?;
 ```
 
 - 首次使用注册源时校验并复用匿名设备档案，缺少档案时才通过 `ttEncrypt(gzip(JSON))` 注册。并发请求共享身份。`RegisteredSource::new` 默认保留内存档案，应用可通过 `with_profile_store` 提供独立的凭据存储。macOS 桌面端使用钥匙串，Windows 桌面端使用 DPAPI。档案仅含设备标识和允许的匿名 Cookie。读取失败时本次使用内存身份，并保留已有档案。
-- 优先请求 7.4.5.32 的 v5 预加载模型，签名绑定最终查询、gzip 后正文和当前匿名身份。空正文时用同一身份请求 `video_tab`；若 tab 模型只有不兼容的档位，再查备用主机的预加载模型。模型内置的 VOD 兼容地址可以协商 AVC/HEVC 档位，旧版单集模型也保留在现有回退路径中。
+- 优先请求 7.4.7.32 的 v5 单集模型，签名绑定最终查询、gzip 后正文和当前匿名身份。空正文时用同一身份请求 `video_tab`；若 tab 模型只有不兼容的档位，再查备用主机的单集模型。模型内置的 VOD 兼容地址可以协商 AVC/HEVC 档位，旧版单集模型也保留在现有回退路径中。
 - HTTP 拒绝、业务拒绝、Retry-After、错集、格式错误不会触发跨接口重试。连续空响应可在后续前台请求更换身份；注册有 30 秒冷却，失败不覆盖旧身份。整个取流过程有 12 秒上限，取消会终止正在等待的请求。
 - `RegisteredSource::ladder` 返回结构化的 `PlaybackError`。调用方可以用它区分网络中断、超时、HTTP 状态、空响应和设备注册失败，也可以通过 `PlaybackError::Model` 区分上游业务拒绝、格式异常、错集和无可播资源。
 - 预约、账户收藏和云端进度的 `submit` 返回 `ProviderError`。可以用 `is_explicit_rejection` 识别明确的业务拒绝；连接中断、限流和异常响应的写入结果需要通过读取上游状态确认。

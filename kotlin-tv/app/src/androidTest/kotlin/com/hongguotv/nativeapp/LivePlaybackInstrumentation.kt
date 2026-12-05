@@ -30,13 +30,35 @@ import org.json.JSONObject
 
 /** Check the packaged core and, in the live suite, the production player on real episodes. */
 class LivePlaybackInstrumentation : Instrumentation() {
+    private var updateArgs: Bundle? = null
+    private var audioProbeArgs: Bundle? = null
     private var issue102Samples = false
     private var suite = "live"
     private var catalogSample: Triple<String, String, Long>? = null
 
+    private var issue144Samples = false
+    private var issue179Samples = false
+    private var issue187Samples = false
+    private var phoneStartupSamples = false
+    private var issue168Samples = false
+    private var decoderStability = false
+    private var lowMemoryProfile = false
+    private var hevcRecovery = false
+    private var softwareOverload = false
     override fun onCreate(arguments: Bundle?) {
         super.onCreate(arguments)
+        if (arguments?.getString("updateAcceptance") != null) updateArgs = arguments
+        if (arguments?.getString("audioProbe") == "true") audioProbeArgs = arguments
         issue102Samples = arguments?.getString("issue102Samples") == "true"
+        issue144Samples = arguments?.getString("issue144Samples") == "true"
+        issue179Samples = arguments?.getString("issue179Samples") == "true"
+        issue187Samples = arguments?.getString("issue187Samples") == "true"
+        phoneStartupSamples = arguments?.getString("phoneStartupSamples") == "true"
+        issue168Samples = arguments?.getString("issue168Samples") == "true"
+        decoderStability = arguments?.getString("decoderStability") == "true"
+        lowMemoryProfile = arguments?.getString("lowMemoryProfile") == "true"
+        hevcRecovery = arguments?.getString("hevcRecovery") == "true"
+        softwareOverload = arguments?.getString("softwareOverload") == "true"
         suite = arguments?.getString("suite") ?: "live"
         val series = arguments?.getString("series")
         val episode = arguments?.getString("episode")
@@ -60,7 +82,7 @@ class LivePlaybackInstrumentation : Instrumentation() {
         check(RustPlaybackCore.rangeTotal("bytes 16-63/64", 16, 128, 64) == 64L)
         check(RustPlaybackCore.rangeTotal("bytes 17-63/64", 16, 128, 64) == -2L)
         check(RustPlaybackCore.rangeTotal("bytes 16-63/64", 16, 128, 65) == -3L)
-        check(RustPlaybackCore.videoDecoderOrder(intArrayOf(0, 1, 2))?.contentEquals(intArrayOf(2, 1)) == true)
+        check(RustPlaybackCore.videoDecoderOrder(intArrayOf(0, 1, 2, 6, 12))?.contentEquals(intArrayOf(3, 2, 4, 1)) == true)
         val updateRoute = RustPlaybackCore.catalog(
             """{"operation":"update_urls","route":"GHFAST",
                 "origin":"https://github.com/N3urda/hongguoTV/releases/latest/download/update.json"}""",
@@ -88,6 +110,14 @@ class LivePlaybackInstrumentation : Instrumentation() {
     }
 
     override fun onStart() {
+        updateArgs?.let { UpdateAcceptance.run(this, it); return }
+        audioProbeArgs?.let { AudioPlaybackAcceptance.run(this, it); return }
+        if (decoderStability) { DecoderStabilityAcceptance.run(this, lowMemoryProfile, hevcRecovery, softwareOverload); return }
+        if (issue144Samples) { Issue144DirectoryAcceptance.run(this); return }
+        if (issue187Samples) { Issue179PlaybackAcceptance.run(this, fullHdAndTouch = true); return }
+        if (phoneStartupSamples) { Issue179PlaybackAcceptance.run(this, phoneStartup = true); return }
+        if (issue168Samples) { Issue179PlaybackAcceptance.run(this, stallDuringPlayback = true); return }
+        if (issue179Samples) { Issue179PlaybackAcceptance.run(this); return }
         if (issue102Samples) { Issue102PlaybackAcceptance.run(this); return }
         val result = Bundle()
         var activity: MainActivity? = null
@@ -143,22 +173,26 @@ class LivePlaybackInstrumentation : Instrumentation() {
                 var ready = false
                 var failed = false
                 var dimensions = ""
+                var counters = ""
                 while (SystemClock.elapsedRealtime() < deadline) {
                     runOnMainSync {
                         val p = player()
                         p?.volume = 0f
+                        val video = p?.videoDecoderCounters?.apply { ensureUpdated() }?.renderedOutputBufferCount ?: 0
+                        val audio = p?.audioDecoderCounters?.apply { ensureUpdated() }?.renderedOutputBufferCount ?: 0
                         failed = field("playError").getBoolean(current)
                         ready = p?.isPlaying == true && p.currentPosition >= minimum &&
                             p.currentMediaItem?.mediaId == detail.episodes[index] &&
                             !field("waitingForFirstFrame").getBoolean(current) &&
-                            p.videoSize.width > 0 && p.videoSize.height > 0
+                            p.videoSize.width > 0 && p.videoSize.height > 0 && video > 0 && audio > 0
                         dimensions = "${p?.videoSize?.width}x${p?.videoSize?.height}"
+                        counters = "video=$video; audio=$audio"
                     }
                     if (ready || failed) break
                     Thread.sleep(100)
                 }
                 check(ready && !failed) { "No decoded progress: episode=${index+1}; error=$failed" }
-                val evidence = "series=${detail.series.title}; episode=${index+1}; frame=true; position>=${minimum}; size=$dimensions"
+                val evidence = "series=${detail.series.title}; episode=${index+1}; frame=true; position>=${minimum}; size=$dimensions; $counters"
                 result.putString("last", evidence)
                 sendStatus(0, Bundle().apply { putString("stream", evidence + "\n") })
             }
@@ -305,16 +339,25 @@ class LivePlaybackInstrumentation : Instrumentation() {
             awaitFrame(first, 0, 19_000)
             runOnMainSync {
                 (field("library").get(current) as Library).autoNext = true
-                check(player()!!.duration > 3000)
-                player()!!.seekTo(player()!!.duration - 1000)
+                val p = player()!!
+                check(p.duration > 3000)
+                p.seekTo((p.duration - 10_000).coerceAtLeast(0))
             }
             awaitFrame(first, 1)
+            for ((key, index) in listOf(KeyEvent.KEYCODE_DPAD_UP to 0, KeyEvent.KEYCODE_DPAD_DOWN to 1)) {
+                runOnMainSync {
+                    check(current.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, key)))
+                    check(current.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, key)))
+                }
+                awaitFrame(first, index, 1500)
+            }
+            sendStatus(0, Bundle().apply { putString("stream", "PASS: automatic next and remote previous/next each rendered and advanced\n") })
             val second = repo.detail(home.items[1].id)
             start(second, 0)
             start(second, 1)
             val later = repo.detail("7663491547907755033")
             for (index in listOf(53, 54, 69)) start(later, index)
-            result.putString("stream", "PASS: seven real episodes, rendered frames, seek, pause/resume and automatic next episode\n")
+            result.putString("stream", "PASS: seven real episodes, rendered frames, seek, pause/resume and episode switching\n")
             runOnMainSync { current.finish() }
             finish(Activity.RESULT_OK, result)
         } catch (error: Throwable) {

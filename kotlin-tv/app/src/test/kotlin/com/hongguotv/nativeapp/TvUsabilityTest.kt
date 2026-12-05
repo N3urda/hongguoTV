@@ -34,6 +34,23 @@ class TvUsabilityTest {
         else if (view is TextView) listOf(view) else emptyList()
 
     @Test
+    fun portraitTouchEpisodeGridKeepsRemotePathsWithoutTakingTouchFocus() {
+        var selected = -1
+        val selector = EpisodeSelectorView(
+            org.robolectric.RuntimeEnvironment.getApplication(),
+            count = 12, current = 0, group = 0, lastWatched = null, lastCompleted = false,
+            onGroup = {}, onJump = { _, _ -> }, onSelect = { selected = it },
+            columns = 5, touchMode = true,
+        )
+        val second = selector.episodes[1]
+        assertTrue(second.isFocusable)
+        assertFalse(second.isFocusableInTouchMode)
+        assertEquals(selector.episodes[6].id, second.nextFocusDownId)
+        assertTrue(second.performClick())
+        assertEquals(1, selected)
+    }
+
+    @Test
     fun nextSeasonBannerDoesNotOpenDialogAndIsRemovedOnCancelAndBackground() {
         val controller = Robolectric.buildActivity(MainActivity::class.java).create()
         val activity = controller.get()
@@ -105,6 +122,11 @@ class TvUsabilityTest {
             assertFalse(labels.contains("本机历史"))
             assertFalse(labels.any { it.contains("Failed requirement") || it.contains("正在加载…") })
             assertEquals(listOf("123"), (get(activity, "catalog") as List<*>).filterIsInstance<Series>().map { it.id })
+            val reservationTab = texts(root).single { it.text == "预约" && it.isFocusable }
+            for (action in listOf("管理本机记录", "登录红果", "账号管理")) {
+                val button = texts(root).single { it.text == action && it.isFocusable }
+                assertEquals(action, reservationTab.id, button.nextFocusUpId)
+            }
         } finally {
             controller.destroy()
         }
@@ -254,13 +276,22 @@ class TvUsabilityTest {
             listOf("检查更新", "播放", "外观与操作", "账户", "关于应用").forEach { title ->
                 assertTrue(rows.any { it.text == title })
             }
-            val softwareDecoding = rows.single { it.text.startsWith("强制软件解码") }.parent as View
-            assertTrue(softwareDecoding.isFocusable)
-            assertFalse(library.forceSoftwareDecoding)
-            softwareDecoding.performClick()
-            assertTrue(library.forceSoftwareDecoding)
-            softwareDecoding.performClick()
-            assertFalse(library.forceSoftwareDecoding)
+            val automaticQuality = rows.single { it.text == "自动降低清晰度" }.parent as View
+            assertTrue(automaticQuality.isFocusable)
+            assertTrue(library.autoQualityDowngrade)
+            automaticQuality.performClick()
+            assertFalse(library.autoQualityDowngrade)
+            assertEquals("自动降低清晰度，关闭，按确定切换", automaticQuality.contentDescription)
+            val decoding = rows.single { it.text == "解码方式  ·  硬解优先（自动回退）" }
+            assertTrue(decoding.isFocusable)
+            assertEquals(VideoDecoderMode.AUTOMATIC, library.videoDecoderMode)
+            decoding.performClick()
+            ShadowDialog.getLatestDialog().window!!.decorView.findViewWithTag<View>("choice-2").performClick()
+            assertEquals(VideoDecoderMode.SOFTWARE_ONLY, library.videoDecoderMode)
+            decoding.performClick()
+            ShadowDialog.getLatestDialog().window!!.decorView.findViewWithTag<View>("choice-1").performClick()
+            assertEquals(VideoDecoderMode.COMPATIBLE_HARDWARE, library.videoDecoderMode)
+            assertEquals("解码方式  ·  尝试兼容硬解（HEVC）", decoding.text.toString())
             val danmaku = rows.single { it.text == "弹幕设置" }
             assertTrue(danmaku.requestFocus())
             danmaku.performClick()

@@ -7,7 +7,27 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.os.Build
+import com.hongguotv.core.ContentHttpException
+import java.io.InterruptedIOException
 import java.net.Inet4Address
+import java.net.SocketException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
+import javax.net.ssl.SSLException
+
+/** Common browse errors can be wrapped by a parser or a page-specific fallback. */
+internal fun networkFailureReason(problem: Throwable): String? =
+    generateSequence(problem) { it.cause }.take(8).firstNotNullOfOrNull { cause ->
+        when (cause) {
+            is ContentHttpException -> "HTTP ${cause.statusCode}"
+            is UnknownHostException -> "无法解析服务器域名"
+            is SocketTimeoutException -> "连接超时"
+            is InterruptedIOException -> if (cause.message in setOf("timeout", "deadline reached")) "请求超时" else null
+            is SSLException -> "安全连接失败（TLS）"
+            is SocketException -> "网络连接中断"
+            else -> null
+        }
+    }
 
 /** Keep startup, network recovery and LAN tools usable on API 21/22 TVs. */
 internal object NetworkCompat {

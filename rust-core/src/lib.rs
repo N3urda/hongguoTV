@@ -66,25 +66,33 @@ pub struct Rendition {
     pub supported: bool,
 }
 
-/// Media3 supplies platform decoder capabilities. Keep stable order within each class.
-pub fn video_decoder_order(decoders: &[(bool, bool)]) -> Vec<usize> {
+/// Capabilities supplied by Media3 for one decoder candidate.
+#[derive(Clone, Copy, Default)]
+pub struct VideoDecoder {
+    pub software_only: bool,
+    pub supports_format: bool,
+    pub hardware_accelerated: bool,
+    pub supports_compatible_hardware: bool,
+}
+
+/// Prefer supported hardware, then compatible hardware, with system software last.
+/// An absent software decoder never permits an unsupported format to reach a driver.
+pub fn video_decoder_order(decoders: &[VideoDecoder]) -> Vec<usize> {
     let mut supported = Vec::new();
+    let mut compatible = Vec::new();
     let mut software = Vec::new();
-    let mut unsupported = Vec::new();
-    for (index, &(software_only, supports_format)) in decoders.iter().enumerate() {
-        if software_only {
+    for (index, decoder) in decoders.iter().enumerate() {
+        if decoder.software_only {
             software.push(index);
-        } else if supports_format {
+        } else if decoder.supports_format {
             supported.push(index);
-        } else {
-            unsupported.push(index);
+        } else if decoder.supports_compatible_hardware {
+            compatible.push(index);
         }
     }
-    supported.extend(if software.is_empty() {
-        unsupported
-    } else {
-        software
-    });
+    supported.sort_by_key(|&index| !decoders[index].hardware_accelerated);
+    supported.extend(compatible);
+    supported.extend(software);
     supported
 }
 
@@ -175,13 +183,36 @@ mod tests {
     }
 
     #[test]
-    fn prefers_supported_hardware_then_system_software() {
-        let rows = [(false, false), (true, false), (false, true), (true, true)];
-        assert_eq!(video_decoder_order(&rows), [2, 1, 3]);
-        assert_eq!(
-            video_decoder_order(&[(false, false), (false, true)]),
-            [1, 0]
-        );
+    fn prefers_supported_hardware_then_compatible_hardware_and_system_software() {
+        let rows = [
+            VideoDecoder::default(),
+            VideoDecoder {
+                software_only: true,
+                ..VideoDecoder::default()
+            },
+            VideoDecoder {
+                supports_format: true,
+                ..VideoDecoder::default()
+            },
+            VideoDecoder {
+                supports_format: true,
+                hardware_accelerated: true,
+                ..VideoDecoder::default()
+            },
+            VideoDecoder {
+                supports_compatible_hardware: true,
+                hardware_accelerated: true,
+                ..VideoDecoder::default()
+            },
+            VideoDecoder {
+                software_only: true,
+                supports_format: true,
+                ..VideoDecoder::default()
+            },
+        ];
+        assert_eq!(video_decoder_order(&rows), [3, 2, 4, 1, 5]);
+        assert!(video_decoder_order(&rows[..1]).is_empty());
+        assert_eq!(video_decoder_order(&rows[2..4]), [1, 0]);
     }
 }
 

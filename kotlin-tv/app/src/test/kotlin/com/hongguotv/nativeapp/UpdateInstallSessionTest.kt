@@ -15,7 +15,7 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [26])
+@Config(sdk = [21, 23, 26])
 class UpdateInstallSessionTest {
     @Test
     fun sessionSubmissionDoesNotRequireAnExternalInstallerActivity() {

@@ -1,10 +1,13 @@
 package com.hongguotv.nativeapp
 
+import android.view.InputDevice
+import android.view.KeyCharacterMap
 import android.view.KeyEvent
 import android.view.View
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.media3.common.*
+import androidx.media3.exoplayer.DecoderCounters
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.ui.PlayerView
@@ -13,9 +16,13 @@ import java.lang.reflect.Proxy
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Future
+import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -64,7 +71,12 @@ class PlaybackQueueTest {
         val items = mutableListOf(MediaItem.Builder().setMediaId("101").build())
         val calls = mutableListOf<String>()
         var index = 0
+        var position = 0L
         var playing = true
+        var state = Player.STATE_READY
+        var bufferedPosition = 0L
+        var videoCounters: DecoderCounters? = null
+        var speed = 1f
         val player =
             Proxy.newProxyInstance(
                 ExoPlayer::class.java.classLoader,
@@ -72,15 +84,23 @@ class PlaybackQueueTest {
             ) { _, method, args ->
                 calls += method.name
                 when (method.name) {
+                    "getApplicationLooper" -> android.os.Looper.getMainLooper()
+                    "getAvailableCommands" -> Player.Commands.Builder().add(Player.COMMAND_SET_VIDEO_SURFACE).build()
+                    "isCommandAvailable" -> args!![0] == Player.COMMAND_SET_VIDEO_SURFACE
+                    "getVideoSize" -> VideoSize.UNKNOWN
                     "getCurrentMediaItem" -> items.getOrNull(index)
                     "getMediaItemCount" -> items.size
                     "getCurrentMediaItemIndex" -> index
-                    "getCurrentPosition" -> 0L
+                    "getCurrentPosition" -> position
+                    "getBufferedPosition" -> bufferedPosition
+                    "getTotalBufferedDuration" -> (bufferedPosition - position).coerceAtLeast(0L)
+                    "getVideoDecoderCounters" -> videoCounters
                     "getDuration" -> 90000L
-                    "getPlaybackState" -> Player.STATE_READY
-                    "getPlaybackParameters" -> PlaybackParameters(1f)
-                    "getPlayWhenReady",
-                    "isPlaying" -> playing
+                    "getPlaybackState" -> state
+                    "getPlaybackParameters" -> PlaybackParameters(speed)
+                    "setPlaybackSpeed" -> { speed = args!![0] as Float; null }
+                    "getPlayWhenReady" -> playing
+                    "isPlaying" -> playing && state == Player.STATE_READY
                     "pause" -> { playing = false; null }
                     "play" -> { playing = true; null }
                     "setPlayWhenReady" -> { playing = args!![0] as Boolean; null }
@@ -122,11 +142,12 @@ class PlaybackQueueTest {
             } as ExoPlayer
     }
 
-    private fun fixture(handset: Boolean = false, test: (MainActivity, QueuePlayer, Library, OpenedStream) -> Unit) {
+    private fun fixture(handset: Boolean = false, attachWindow: Boolean = false, test: (MainActivity, QueuePlayer, Library, OpenedStream) -> Unit) {
         val controller = Robolectric.buildActivity(MainActivity::class.java)
         val activity = controller.get()
         set(activity, "handset\$delegate", lazyOf(handset))
         controller.create()
+        if (attachWindow) controller.visible()
         try {
             val library = get(activity, "library") as Library
             (get(library, "loader") as ExecutorService).submit {}.get(5, TimeUnit.SECONDS)
@@ -176,6 +197,54 @@ class PlaybackQueueTest {
     }
 
     @Test
+    fun relatedSeriesLookupWaitsForVideoAndDoesNotReplaceForegroundWork() = fixture { activity, fake, library, _ ->
+        val requests = AtomicInteger()
+        val job = FutureTask { Unit }
+        val http = OkHttpClient.Builder().addInterceptor { chain ->
+            requests.incrementAndGet()
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
+                .code(200).message("OK").body("""{"code":0,"data":[]}""".toResponseBody()).build()
+        }.build()
+        set(activity, "workJob", job)
+        set(activity, "repository", ContentRepository(http))
+        fake.bufferedPosition = 15_000
+        invoke(activity, "maybePrepareSeries")
+        assertNull(get(activity, "nextSeriesScope"))
+        library.seriesAutoplay = true
+        set(activity, "waitingForFirstFrame", true)
+        invoke(activity, "maybePrepareSeries")
+        assertNull(get(activity, "nextSeriesScope"))
+        assertEquals(0, requests.get())
+
+        set(activity, "waitingForFirstFrame", false)
+        invoke(activity, "maybePrepareSeries")
+        assertSame(job, get(activity, "workJob"))
+        assertFalse(job.isCancelled)
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+        while (get(activity, "nextSeriesScope") != null && System.nanoTime() < deadline) {
+            Thread.sleep(10)
+            ShadowLooper.idleMainLooper()
+        }
+
+        assertEquals(true, get(activity, "nextSeriesResolved"))
+        assertNull(get(activity, "nextSeriesCandidate"))
+        invoke(activity, "maybePrepareSeries")
+        assertNull(get(activity, "nextSeriesScope"))
+        assertEquals(1, requests.get())
+    }
+
+    @Test
+    fun releaseRetiresDecoderBeforeDetachingTheSurface() = fixture { activity, fake, _, _ ->
+        val view = PlayerView(activity).apply { player = fake.player }
+        set(activity, "playerView", view)
+        fake.calls.clear()
+        invoke(activity, "releasePlayer", false)
+        assertTrue(fake.calls.indexOf("release") >= 0)
+        assertTrue(fake.calls.indexOf("clearVideoSurfaceView") > fake.calls.indexOf("release"))
+        assertNull(view.player)
+    }
+
+    @Test
     fun menuOpensSingleRowWithoutPausingAndClockModesRemainIndependent() =
         fixture { activity, fake, library, _ ->
             val hud = LinearLayout(activity).apply { visibility = android.view.View.GONE }
@@ -192,7 +261,10 @@ class PlaybackQueueTest {
             assertEquals(true, get(activity, "panel"))
             assertEquals(android.view.View.VISIBLE, clock.visibility)
             assertEquals(1, controls.childCount)
-            assertEquals(6, (controls.getChildAt(0) as LinearLayout).childCount)
+            assertEquals(7, (controls.getChildAt(0) as LinearLayout).childCount)
+            val quality = controls.findViewWithTag<View>("quality")
+            assertEquals(quality.id, controls.findViewWithTag<View>("speed").nextFocusRightId)
+            assertEquals(controls.findViewWithTag<View>("danmaku").id, quality.nextFocusRightId)
             assertEquals(before, fake.player.playWhenReady)
             invoke(activity, "hidePlaybackOverlay")
             assertEquals(android.view.View.GONE, clock.visibility)
@@ -205,6 +277,159 @@ class PlaybackQueueTest {
         }
 
     @Test
+    fun longMenuPressConsumesRepeatedReleasesAndKeepsSettingsFocused() = fixture { activity, fake, _, _ ->
+        val now = android.os.SystemClock.uptimeMillis()
+        assertTrue(activity.dispatchKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MENU, 0)))
+        val controls = get(activity, "controls") as LinearLayout
+        val settings = controls.findViewWithTag<TextView>("playback-settings")
+        assertTrue(settings.requestFocus())
+
+        val repeat = KeyEvent(now, now + 600L, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MENU, 1)
+        assertTrue(activity.dispatchKeyEvent(KeyEvent.changeFlags(repeat, KeyEvent.FLAG_LONG_PRESS)))
+        val up = KeyEvent(now, now + 700L, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MENU, 0)
+        assertTrue(activity.dispatchKeyEvent(up))
+        assertTrue(activity.dispatchKeyEvent(up))
+
+        assertEquals(true, get(activity, "panel"))
+        assertSame(settings, controls.findFocus())
+        assertTrue(settings.performClick())
+        assertTrue((get(activity, "tvTools") as TvTools).showing)
+        assertTrue(fake.playing)
+    }
+
+    @Test
+    fun menuPanelIgnoresUnmatchedAndCanceledBackReleases() = fixture { activity, _, _, _ ->
+        press(activity, KeyEvent.KEYCODE_MENU, repeats = 3)
+        assertTrue(activity.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_BACK)))
+        assertEquals(true, get(activity, "panel"))
+
+        val down = KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_BACK)
+        assertTrue(activity.dispatchKeyEvent(down))
+        val up = KeyEvent.changeAction(down, KeyEvent.ACTION_UP)
+        assertTrue(activity.dispatchKeyEvent(KeyEvent.changeFlags(up, KeyEvent.FLAG_CANCELED)))
+        assertEquals(true, get(activity, "panel"))
+
+        press(activity, KeyEvent.KEYCODE_BACK)
+        assertEquals(false, get(activity, "panel"))
+        assertEquals("player", get(activity, "screen"))
+    }
+
+    @Test
+    fun hdmiCecReleaseWithItsOwnTimestampExitsFullscreenExactlyOnce() = fixture { activity, _, _, _ ->
+        blockDuplicateMetadataRequests(activity)
+        (get(activity, "hud") as View).visibility = View.GONE
+        val pressedAt = android.os.SystemClock.uptimeMillis()
+        val releasedAt = pressedAt + 80L
+        assertTrue(activity.dispatchKeyEvent(cecBack(KeyEvent.ACTION_DOWN, pressedAt)))
+        assertEquals("player", get(activity, "screen"))
+        assertTrue(activity.dispatchKeyEvent(cecBack(KeyEvent.ACTION_UP, releasedAt)))
+        assertEquals("detail", get(activity, "screen"))
+        assertNull(get(activity, "player"))
+
+        activity.dispatchKeyEvent(cecBack(KeyEvent.ACTION_UP, releasedAt + 10L))
+        assertEquals("detail", get(activity, "screen"))
+    }
+
+    @Test
+    fun hdmiBackRequiresAnUncancelledPressFromTheSameInput() = fixture { activity, _, _, _ ->
+        press(activity, KeyEvent.KEYCODE_MENU)
+        val now = android.os.SystemClock.uptimeMillis()
+        activity.dispatchKeyEvent(cecBack(KeyEvent.ACTION_UP, now))
+        assertEquals(true, get(activity, "panel"))
+
+        activity.dispatchKeyEvent(cecBack(KeyEvent.ACTION_DOWN, now + 10))
+        val anotherInput = KeyEvent(now + 10, now + 20, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_BACK,
+            0, 0, 12, 158, KeyEvent.FLAG_FROM_SYSTEM, InputDevice.SOURCE_KEYBOARD)
+        activity.dispatchKeyEvent(anotherInput)
+        activity.dispatchKeyEvent(cecBack(KeyEvent.ACTION_UP, now + 5))
+        assertEquals(true, get(activity, "panel"))
+        activity.dispatchKeyEvent(cecBack(KeyEvent.ACTION_UP, now + 30))
+        assertEquals(false, get(activity, "panel"))
+        assertEquals("player", get(activity, "screen"))
+
+        press(activity, KeyEvent.KEYCODE_MENU)
+        activity.dispatchKeyEvent(cecBack(KeyEvent.ACTION_DOWN, now + 40))
+        val cancelled = cecBack(KeyEvent.ACTION_UP, now + 60)
+        activity.dispatchKeyEvent(KeyEvent.changeFlags(cancelled, cancelled.flags or KeyEvent.FLAG_CANCELED))
+        activity.dispatchKeyEvent(cecBack(KeyEvent.ACTION_UP, now + 70))
+        assertEquals(true, get(activity, "panel"))
+    }
+
+    // Android 9's CEC service independently constructs the press and the release.
+    private fun cecBack(action: Int, time: Long) = KeyEvent(
+        time, time, action, KeyEvent.KEYCODE_BACK, 0, 0, KeyCharacterMap.VIRTUAL_KEYBOARD, 0,
+        KeyEvent.FLAG_FROM_SYSTEM, InputDevice.SOURCE_HDMI,
+    )
+
+    @Test
+    fun episodePlayerPreloadsSamplesOfTheQueuedMediaItem() = fixture { activity, _, _, _ ->
+        set(activity, "player", null)
+        val player = invoke(activity, "ensurePlayer") as ExoPlayer
+        assertEquals(2_000_000L, player.preloadConfiguration.targetPreloadDurationUs)
+    }
+
+    @Test
+    fun overloadedSoftwareDecoderResumesTheSameEpisodeAtALowerQuality() = fixture { activity, fake, library, opened ->
+        val requests = blockDuplicateMetadataRequests(activity)
+        library.maxQuality = 1080
+        val lower = requireNotNull(opened.rendition).copy(width = null, height = null)
+        val higher = lower.copy(quality = 1080)
+        set(activity, "attemptedQuality", 1080)
+        set(activity, "currentTiers", listOf(higher))
+        fake.position = 12_000L
+        invoke(activity, "lowerSoftwareVideoQuality", fake.player)
+        ShadowLooper.idleMainLooper()
+        assertFalse((get(activity, "qualityRecovery") as PlaybackQualityRecovery).limited("101"))
+
+        val tiers = listOf(higher, lower)
+        set(activity, "currentTiers", tiers)
+        set(activity, "playerView", PlayerView(activity))
+        @Suppress("UNCHECKED_CAST")
+        val slot = get(activity, "preparedNext") as PreparedSlot<OpenedStream>
+        assertSame(opened, slot.take("102:${library.maxQuality}"))
+        slot.complete(slot.begin("101:720"), "101:720", OpenedStream(opened.video, lower, tiers, opened.track))
+        invoke(activity, "lowerSoftwareVideoQuality", fake.player)
+        ShadowLooper.idleMainLooper()
+        (get(activity, "workJob") as Future<*>).get(5, TimeUnit.SECONDS)
+        ShadowLooper.idleMainLooper()
+
+        assertEquals("101", fake.player.currentMediaItem?.mediaId)
+        assertEquals(12_000L, get(activity, "startPosition"))
+        assertEquals(720, get(activity, "attemptedQuality"))
+        assertEquals("720P（自动降清）", get(activity, "quality"))
+        assertEquals(1080, library.maxQuality)
+        assertEquals(0, requests.get())
+    }
+
+    @Test
+    fun overloaded720PSoftwareDecoderCanStillReduceWorkInsteadOfRemainingStuck() = fixture { activity, fake, library, opened ->
+        val requests = blockDuplicateMetadataRequests(activity)
+        library.maxQuality = 1080
+        library.playbackSpeed = 2f
+        val current = requireNotNull(opened.rendition).copy(codec = "h265", width = null, height = null)
+        val lower = current.copy(quality = 480)
+        val tiers = listOf(current, lower)
+        set(activity, "attemptedQuality", 720)
+        set(activity, "currentTrack", VideoTracks.Track("hvc1", 720, 1280))
+        set(activity, "currentTiers", tiers)
+        set(activity, "playerView", PlayerView(activity))
+        fake.position = 12_000L
+        @Suppress("UNCHECKED_CAST")
+        val slot = get(activity, "preparedNext") as PreparedSlot<OpenedStream>
+        slot.clear()
+        slot.complete(slot.begin("101:480"), "101:480", OpenedStream(opened.video, lower, tiers, null))
+        invoke(activity, "lowerSoftwareVideoQuality", fake.player)
+        ShadowLooper.idleMainLooper()
+        (get(activity, "workJob") as? Future<*>)?.get(5, TimeUnit.SECONDS)
+        ShadowLooper.idleMainLooper()
+        assertEquals("Sustained software overload must also recover below 720P", 480, get(activity, "attemptedQuality"))
+        assertEquals(12_000L, get(activity, "startPosition"))
+        assertEquals(1080, library.maxQuality)
+        assertEquals(2f, fake.speed)
+        assertEquals(0, requests.get())
+    }
+
+    @Test
     fun automaticTransitionReusesPlayerAndUpdatesEpisodeProgress() =
         fixture { activity, fake, library, opened ->
             set(activity, "attemptedQuality", 1080)
@@ -214,7 +439,9 @@ class PlaybackQueueTest {
             fake.index = 1
             assertEquals(true, invoke(activity, "advanceQueuedEpisode", 90000L, true))
             assertEquals(android.view.View.GONE, (get(activity, "hud") as LinearLayout).visibility)
+            assertEquals(true, get(activity, "waitingForFirstFrame"))
             invoke(activity, "playbackFirstFrame")
+            assertEquals(false, get(activity, "waitingForFirstFrame"))
             assertEquals(android.view.View.GONE, (get(activity, "hud") as LinearLayout).visibility)
             activity.dispatchKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.KEYCODE_MENU))
             assertEquals(android.view.View.VISIBLE, (get(activity, "hud") as LinearLayout).visibility)
@@ -240,6 +467,204 @@ class PlaybackQueueTest {
         activity.dispatchKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, key, 0))
         repeat(repeats) { n -> activity.dispatchKeyEvent(KeyEvent(now, now + n + 1, KeyEvent.ACTION_DOWN, key, n + 1)) }
         activity.dispatchKeyEvent(KeyEvent(now, now + repeats + 1, KeyEvent.ACTION_UP, key, 0))
+    }
+
+    @Test
+    fun queuedEpisodeKeepsPlayingWhenOnlyTheFirstFrameCallbackIsMissing() = fixture { activity, fake, library, _ ->
+        blockDuplicateMetadataRequests(activity)
+        invoke(activity, "queuePreparedEpisode", "102:${library.maxQuality}")
+        fake.index = 1
+        val counters = DecoderCounters().apply { renderedOutputBufferCount = 1200 }
+        fake.videoCounters = counters
+        assertEquals(true, invoke(activity, "advanceQueuedEpisode", 90_000L, true))
+
+        (get(activity, "tick") as Runnable).run()
+        repeat(26) {
+            fake.position += 1000L
+            counters.renderedOutputBufferCount += 25
+            ShadowLooper.idleMainLooper(1, TimeUnit.SECONDS)
+        }
+
+        assertFalse("A normally rendering episode must not restart", fake.calls.contains("release"))
+        assertEquals(false, get(activity, "waitingForFirstFrame"))
+        assertEquals("102", fake.items.single().mediaId)
+        assertTrue(checkNotNull(library.progress("1")).position >= 20_000L)
+    }
+
+    @Test
+    fun queuedEpisodeDoesNotRestartWhenFrameAndPositionSamplesAlternate() = fixture { activity, fake, library, _ ->
+        blockDuplicateMetadataRequests(activity)
+        invoke(activity, "queuePreparedEpisode", "102:${library.maxQuality}")
+        fake.index = 1
+        val counters = DecoderCounters().apply { renderedOutputBufferCount = 1200 }
+        fake.videoCounters = counters
+        assertEquals(true, invoke(activity, "advanceQueuedEpisode", 90_000L, true))
+
+        (get(activity, "tick") as Runnable).run()
+        repeat(26) { sample ->
+            if (sample % 2 == 0) fake.position += 1000L else counters.renderedOutputBufferCount += 25
+            ShadowLooper.idleMainLooper(1, TimeUnit.SECONDS)
+        }
+
+        assertFalse("Advancing video and position must keep the original player", fake.calls.contains("release"))
+        assertEquals(false, get(activity, "waitingForFirstFrame"))
+        assertEquals("102", fake.items.single().mediaId)
+    }
+
+    @Test
+    fun queuedEpisodeKeepsPlayingWhenFrameMetadataIsTheOnlyVideoSignal() = fixture { activity, fake, library, _ ->
+        blockDuplicateMetadataRequests(activity)
+        invoke(activity, "queuePreparedEpisode", "102:${library.maxQuality}")
+        fake.index = 1
+        val diagnostics = PlaybackDiagnostics("test")
+        val format = Format.Builder().build()
+        set(activity, "playerDiagnostics", diagnostics)
+        assertNull(fake.videoCounters)
+        assertEquals(true, invoke(activity, "advanceQueuedEpisode", 90_000L, true))
+
+        (get(activity, "tick") as Runnable).run()
+        repeat(26) { second ->
+            fake.position += 1000L
+            repeat(2) { frame ->
+                diagnostics.onVideoFrameAboutToBeRendered(second * 1_000_000L + frame * 40_000L, 0, format, null)
+            }
+            ShadowLooper.idleMainLooper(1, TimeUnit.SECONDS)
+        }
+
+        assertFalse("The episode is rendering even when decoder counters are missing", fake.calls.contains("release"))
+        assertEquals(false, get(activity, "waitingForFirstFrame"))
+        assertEquals("102", fake.items.single().mediaId)
+        assertTrue(checkNotNull(library.progress("1")).position >= 20_000L)
+    }
+
+    @Test
+    fun manualSwitchRestartsTheSelectedEpisodeWhenOnlyThePlayheadAdvances() = fixture { activity, fake, library, _ ->
+        blockDuplicateMetadataRequests(activity)
+        library.autoNext = false
+        set(activity, "playerView", PlayerView(activity))
+        press(activity, KeyEvent.KEYCODE_DPAD_DOWN)
+        ShadowLooper.idleMainLooper(200, TimeUnit.MILLISECONDS)
+        (get(activity, "workJob") as Future<*>).get(5, TimeUnit.SECONDS)
+        ShadowLooper.idleMainLooper()
+        assertEquals("102", fake.items.single().mediaId)
+        assertEquals(true, get(activity, "waitingForFirstFrame"))
+        // The audio clock and repeated metadata for one frame do not prove video progress.
+        fake.videoCounters = DecoderCounters().apply { renderedOutputBufferCount = 1200 }
+        val diagnostics = PlaybackDiagnostics("test")
+        val format = Format.Builder().build()
+        set(activity, "playerDiagnostics", diagnostics)
+
+        (get(activity, "tick") as Runnable).run()
+        repeat(19) {
+            fake.position += 1000L
+            diagnostics.onVideoFrameAboutToBeRendered(0L, 0, format, null)
+            ShadowLooper.idleMainLooper(1, TimeUnit.SECONDS)
+        }
+        assertFalse(fake.calls.contains("release"))
+        ShadowLooper.idleMainLooper(2, TimeUnit.SECONDS)
+
+        assertTrue("The stalled decoder must be retired", fake.calls.contains("release"))
+        assertEquals(1, get(activity, "episodeIndex"))
+        assertEquals(0L, get(activity, "startPosition"))
+    }
+
+    @Test
+    fun queuedAutoplayRetriesOnlyAfterBufferingStopsMakingProgress() = fixture { activity, fake, library, _ ->
+        blockDuplicateMetadataRequests(activity)
+        invoke(activity, "queuePreparedEpisode", "102:${library.maxQuality}")
+        fake.index = 1
+        fake.state = Player.STATE_BUFFERING
+        assertEquals(true, invoke(activity, "advanceQueuedEpisode", 90_000L, true))
+
+        (get(activity, "tick") as Runnable).run()
+        repeat(3) {
+            ShadowLooper.idleMainLooper(8, TimeUnit.SECONDS)
+            fake.bufferedPosition += 1000L
+        }
+        assertFalse(fake.calls.contains("release"))
+        invoke(activity, "requestPlayback", false)
+        ShadowLooper.idleMainLooper(25, TimeUnit.SECONDS)
+        assertFalse(fake.calls.contains("release"))
+        invoke(activity, "requestPlayback", true)
+        ShadowLooper.idleMainLooper(21, TimeUnit.SECONDS)
+
+        assertTrue("The stalled queued episode must get a fresh player", fake.calls.contains("release"))
+        assertEquals(1, get(activity, "episodeIndex"))
+    }
+
+    @Test
+    fun aSecondFirstFrameTimeoutShowsRecoveryControls() = fixture { activity, fake, library, _ ->
+        invoke(activity, "queuePreparedEpisode", "102:${library.maxQuality}")
+        fake.index = 1
+        assertEquals(true, invoke(activity, "advanceQueuedEpisode", 90_000L, true))
+        set(activity, "firstFrameRetried", true)
+        set(activity, "hud", LinearLayout(activity).apply { visibility = View.GONE })
+
+        (get(activity, "tick") as Runnable).run()
+        ShadowLooper.idleMainLooper(21, TimeUnit.SECONDS)
+
+        assertEquals(1, get(activity, "episodeIndex"))
+        assertTrue(get(activity, "playError") as Boolean)
+        assertFalse(fake.calls.contains("release"))
+        assertEquals(View.VISIBLE, (get(activity, "hud") as View).visibility)
+        assertTrue((get(activity, "playbackText") as TextView).text.contains("视频首帧超时"))
+        val actions = (get(activity, "controls") as LinearLayout).getChildAt(0) as LinearLayout
+        assertTrue((0 until actions.childCount).any { (actions.getChildAt(it) as TextView).text == "立即重试" })
+    }
+
+    @Test
+    fun stalledMidEpisodeBufferingKeepsPositionAndDiscardsTheFailedSource() = fixture { activity, fake, library, opened ->
+        set(activity, "video", opened.video)
+        set(activity, "currentRendition", opened.rendition)
+        val recent = get(activity, "recentPlaybackSources") as PlaybackSourceCache
+        recent.remember("101", checkNotNull(opened.rendition), library.maxQuality)
+        val budget = get(activity, "recovery") as RecoveryBudget
+        assertTrue(budget.consume())
+        fake.position = 12_500
+        fake.bufferedPosition = 12_500
+        fake.state = Player.STATE_BUFFERING
+        (get(activity, "tick") as Runnable).run()
+        ShadowLooper.idleMainLooper(12, TimeUnit.SECONDS)
+        fake.bufferedPosition += 400
+        ShadowLooper.idleMainLooper(12, TimeUnit.SECONDS)
+        assertEquals(false, get(activity, "playError"))
+        fake.playing = false
+        ShadowLooper.idleMainLooper(25, TimeUnit.SECONDS)
+        assertEquals(false, get(activity, "playError"))
+        fake.playing = true
+        ShadowLooper.idleMainLooper(20, TimeUnit.SECONDS)
+        assertEquals(false, get(activity, "playError"))
+        ShadowLooper.idleMainLooper(1, TimeUnit.SECONDS)
+
+        assertEquals(true, get(activity, "playError"))
+        assertEquals(12_500L, get(activity, "retryPosition"))
+        assertTrue((get(activity, "lastPlaybackDetail") as String).contains("stage=media-buffer"))
+        assertNull(recent.find("101", library.maxQuality))
+        assertTrue(fake.calls.contains("stop"))
+        assertEquals(1, budget.attempts)
+    }
+
+    @Test
+    fun reconnectingAfterPreparationDeadlineStillSchedulesRecovery() = fixture { activity, _, _, _ ->
+        val manager = NetworkCompat.manager(activity)
+        val shadow = org.robolectric.Shadows.shadowOf(manager)
+        val network = checkNotNull(manager.activeNetwork)
+        val active = checkNotNull(manager.activeNetworkInfo)
+        val capabilities = org.robolectric.shadows.ShadowNetworkCapabilities.newInstance()
+        org.robolectric.Shadows.shadowOf(capabilities).addCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        shadow.setNetworkCapabilities(network, capabilities)
+        shadow.setActiveNetworkInfo(null)
+        try {
+            invoke(activity, "playerFailure", java.net.SocketTimeoutException())
+            assertTrue((get(activity, "playbackText") as TextView).text.contains("网络已断开"))
+            ShadowLooper.idleMainLooper(26, TimeUnit.SECONDS)
+            shadow.setActiveNetworkInfo(active)
+            invoke(activity, "scheduleRecovery")
+            assertEquals(true, get(activity, "retryPending"))
+            assertEquals(0, (get(activity, "recovery") as RecoveryBudget).attempts)
+        } finally {
+            shadow.setActiveNetworkInfo(active)
+        }
     }
 
     @Test
@@ -289,11 +714,66 @@ class PlaybackQueueTest {
         assertEquals(true, get(activity, "panel"))
         val controls = get(activity, "controls") as LinearLayout
         val primary = controls.getChildAt(0) as LinearLayout
-        assertEquals(listOf("播放", "选集", "倍速 1×", "弹幕设置", "本集评论", "更多设置"), (0 until primary.childCount).map { (primary.getChildAt(it) as TextView).text.toString() })
+        assertEquals(
+            listOf("播放", "选集", "倍速 1×", "清晰度", "弹幕设置", "本集评论", "更多设置"),
+            (0 until primary.childCount).map { (primary.getChildAt(it) as TextView).text.toString() },
+        )
         assertTrue(primary.getChildAt(0).hasFocus())
         primary.getChildAt(0).performClick()
         assertTrue(fake.playing)
         assertEquals(false, get(activity, "panel"))
+    }
+
+    @Test
+    @Config(qualifiers = "w360dp-h640dp-port-mdpi")
+    fun portraitQualityShortcutOpensThePickerWithoutPausing() = fixture { activity, fake, library, _ ->
+        invoke(activity, "showPanel", true)
+        val controls = get(activity, "controls") as LinearLayout
+        val primary = controls.getChildAt(0) as LinearLayout
+        val secondary = controls.getChildAt(1) as LinearLayout
+        assertEquals(4, primary.childCount)
+        assertEquals(3, secondary.childCount)
+        val quality = primary.findViewWithTag<TextView>("quality")
+        assertEquals("清晰度", quality.contentDescription)
+        assertFalse(quality.isFocusableInTouchMode)
+        assertTrue(quality.performClick())
+        val dialog = org.robolectric.shadows.ShadowDialog.getLatestDialog()
+        val selected = dialog.window!!.decorView.findViewWithTag<View>(
+            "choice-${PlaybackQuality.options.indexOf(library.maxQuality)}",
+        )
+        assertEquals("${library.maxQuality}P，当前已选", selected.contentDescription)
+        assertTrue(fake.playing)
+        dialog.dismiss()
+    }
+
+    @Test
+    fun playbackNetworkSpeedCanBeToggledWithoutLeavingThePlayer() = fixture(attachWindow = true) { activity, fake, library, _ ->
+        val badge = TextView(activity).apply { visibility = View.GONE }
+        set(activity, "playbackNetworkSpeed", badge)
+        press(activity, KeyEvent.KEYCODE_MENU)
+        val controls = get(activity, "controls") as LinearLayout
+        val settings = controls.findViewWithTag<View>("playback-settings")
+        assertTrue(settings.isAttachedToWindow)
+        settings.performClick()
+
+        fun toggle(): View =
+            org.robolectric.shadows.ShadowDialog.getLatestDialog().window!!.decorView.findViewWithTag("choice-12")
+
+        assertFalse(library.showNetworkSpeed)
+        assertEquals("显示网速 关闭", toggle().contentDescription)
+        assertTrue(toggle().performClick())
+        ShadowLooper.idleMainLooper()
+        assertTrue(library.showNetworkSpeed)
+        assertEquals(View.VISIBLE, badge.visibility)
+        assertEquals("网速 —", badge.text.toString())
+
+        assertEquals("显示网速 开启", toggle().contentDescription)
+        assertTrue(toggle().performClick())
+        ShadowLooper.idleMainLooper()
+        assertFalse(library.showNetworkSpeed)
+        assertEquals(View.GONE, badge.visibility)
+        assertTrue(fake.playing)
+        org.robolectric.shadows.ShadowDialog.getLatestDialog().dismiss()
     }
 
     @Test
@@ -428,6 +908,8 @@ class PlaybackQueueTest {
             anchor.performClick()
             val dialog = org.robolectric.shadows.ShadowDialog.getLatestDialog()
             assertTrue(dialog.isShowing)
+            val display = activity.resources.displayMetrics
+            assertEquals(display.widthPixels / 3, dialog.window!!.attributes.width)
             assertEquals("1" to if (index == 0) "101" else "102", requested.poll(5, TimeUnit.SECONDS))
             assertEquals(playing, fake.playing)
             assertTrue(invoke(activity, "playerModalOpen") as Boolean)
@@ -436,6 +918,10 @@ class PlaybackQueueTest {
             assertTrue(anchor.hasFocus())
             assertEquals(playing, fake.playing)
             assertFalse(fake.calls.any { it in listOf("pause", "play", "stop", "setPlayWhenReady") })
+            press(activity, KeyEvent.KEYCODE_BACK)
+            assertEquals(View.GONE, (get(activity, "controls") as View).visibility)
+            assertEquals(View.GONE, (get(activity, "hud") as View).visibility)
+            assertEquals("player", get(activity, "screen"))
         }
     }
 
@@ -448,7 +934,7 @@ class PlaybackQueueTest {
     @Test
     fun phonePlaybackToolbarKeepsEpisodePickerWithoutPreviousOrNextButtons() =
         fixture(handset = true) { activity, _, _, _ ->
-            invoke(activity, "showPanel")
+            invoke(activity, "showPanel", false)
             val controls = get(activity, "controls") as LinearLayout
             val actions = (0 until controls.childCount).flatMap { index ->
                 val row = controls.getChildAt(index) as LinearLayout
@@ -461,7 +947,7 @@ class PlaybackQueueTest {
     fun phoneFeedOnlyUsesItsPersistentDetailAction() =
         fixture(handset = true) { activity, _, _, _ ->
             set(activity, "phoneFeed", PhoneFeed())
-            invoke(activity, "showPanel")
+            invoke(activity, "showPanel", false)
             assertEquals(false, get(activity, "panel"))
             assertEquals(0, (get(activity, "controls") as LinearLayout).childCount)
             val footer = invoke(activity, "phoneFeedFooter", View(activity)) as LinearLayout
@@ -472,7 +958,7 @@ class PlaybackQueueTest {
     private fun assertPlaybackSettings(handset: Boolean) =
         fixture(handset) { activity, _, library, _ ->
             library.videoRotation = 90
-            invoke(activity, "showPanel")
+            invoke(activity, "showPanel", false)
             val anchor = (get(activity, "controls") as LinearLayout).findViewWithTag<TextView>("playback-settings")
             invoke(activity, "showPlaybackSettings", anchor)
             val dialog = org.robolectric.shadows.ShadowDialog.getLatestDialog()
@@ -483,9 +969,32 @@ class PlaybackQueueTest {
             }
             val titles = labels(dialog.window!!.decorView)
             assertEquals(!handset, titles.any { it.startsWith("画面旋转") })
+            assertTrue(titles.any { it.startsWith("解码方式") })
+            assertTrue(titles.any { it.startsWith("播放线路") })
+            assertTrue(titles.contains("自动降低清晰度 开启"))
             assertTrue(titles.any { it.startsWith("常驻播放进度") })
             dialog.dismiss()
         }
+
+    @Test
+    fun playbackSettingsOffersDecoderSwitchBesideQuality() = fixture { activity, _, _, _ ->
+        press(activity, KeyEvent.KEYCODE_MENU)
+        val anchor = (get(activity, "controls") as LinearLayout).findViewWithTag<TextView>("playback-settings")
+        invoke(activity, "showPlaybackSettings", anchor)
+        val dialog = org.robolectric.shadows.ShadowDialog.getLatestDialog()
+        fun labels(view: View): List<String> = when (view) {
+            is TextView -> listOf(view.text.toString())
+            is android.view.ViewGroup -> (0 until view.childCount).flatMap { labels(view.getChildAt(it)) }
+            else -> emptyList()
+        }
+        val titles = labels(dialog.window!!.decorView)
+        val decoder = dialog.window!!.decorView.findViewWithTag<View>("choice-1")
+        assertEquals("解码方式 硬解优先（自动回退）", decoder.contentDescription)
+        assertTrue(titles.contains("自动降低清晰度 开启"))
+        assertTrue(titles.any { it.startsWith("画面旋转") })
+        assertTrue(titles.any { it.startsWith("常驻播放进度") })
+        dialog.dismiss()
+    }
 
     @Test
     fun phoneDirectionUsesNewShortcutAndBackClosesMenuBeforeLeavingHomePlayback() = fixture { activity, _, _, _ ->
@@ -781,4 +1290,63 @@ class PlaybackQueueTest {
                 finish.countDown()
             }
         }
+    @Test fun disablingAutomaticQualityKeepsFullScreenAndFeedAtTheRequestedQualityDuringOverload() = fixture { activity, fake, library, opened ->
+        library.maxQuality = 1080
+        library.autoQualityDowngrade = false
+        val requests = blockDuplicateMetadataRequests(activity)
+        set(activity, "attemptedQuality", 1080)
+        set(activity, "currentTiers", listOf(opened.rendition!!.copy(quality = 1080), opened.rendition))
+        fake.position = 12_000L
+        invoke(activity, "lowerSoftwareVideoQuality", fake.player)
+        ShadowLooper.idleMainLooper()
+        assertEquals(1080, get(activity, "attemptedQuality"))
+        assertEquals(12_000L, fake.position)
+        assertFalse((get(activity, "qualityRecovery") as PlaybackQualityRecovery).limited("101"))
+        assertEquals(0, requests.get())
+        val feed = PublicFeedBackend(1080, autoQualityDowngrade = false)
+        try {
+            val clip = TrialClip(Detail(Series("1", "测试"), listOf("101")), opened.video, 1,
+                opened.track, 1, opened.rendition!!.copy(quality = 1080), opened.tiers)
+            assertFalse(feed.lowerSoftwareQuality(clip))
+        } finally { feed.close() }
+    }
+
+    @Test fun changingAutomaticQualityInvalidatesQueuedLowerQualityAndPersistsChoice() = fixture { activity, fake, library, opened ->
+        invoke(activity, "queuePreparedEpisode", "102:${library.maxQuality}")
+        assertEquals(2, fake.items.size)
+        val recent = get(activity, "recentPlaybackSources") as PlaybackSourceCache
+        recent.remember("102", opened.rendition!!, library.maxQuality)
+        invoke(activity, "setAutoQualityDowngrade", false, false)
+        assertFalse(library.autoQualityDowngrade)
+        assertEquals(1, fake.items.size)
+        assertNull(get(activity, "queuedNext"))
+        assertNull(recent.find("102", library.maxQuality))
+        library.flush()
+        val writes = get(library, "writes") as LatestWriteQueue<*, *>
+        (get(writes, "worker") as ExecutorService).submit {}.get(5, TimeUnit.SECONDS)
+        assertFalse(activity.getSharedPreferences("native-library-v1", 0).getBoolean("autoQualityDowngrade", true))
+    }
+
+    @Test fun disabledAutomaticQualityShowsManualActionsAfterDecoderFailureWithoutReloading() = fixture { activity, _, library, opened ->
+        library.maxQuality = 1080
+        library.autoQualityDowngrade = false
+        val requests = blockDuplicateMetadataRequests(activity)
+        val high = opened.rendition!!.copy(quality = 1080)
+        set(activity, "attemptedQuality", 1080)
+        set(activity, "currentRendition", high)
+        set(activity, "currentTiers", listOf(high, opened.rendition))
+        invoke(activity, "playerFailure", PlaybackException("fixture", null, PlaybackException.ERROR_CODE_DECODING_FAILED))
+        assertTrue(get(activity, "playError") as Boolean)
+        assertEquals(0, get(activity, "autoDowngrades"))
+        assertEquals(1080, library.maxQuality)
+        assertEquals(0, requests.get())
+        fun labels(view: View): List<String> = when (view) {
+            is TextView -> listOf(view.text.toString())
+            is android.view.ViewGroup -> (0 until view.childCount).flatMap { labels(view.getChildAt(it)) }
+            else -> emptyList()
+        }
+        assertTrue(labels(get(activity, "controls") as View).contains("切换清晰度"))
+        assertTrue(labels(get(activity, "controls") as View).contains("切换解码方式"))
+    }
+
 }

@@ -33,9 +33,9 @@ const REGISTER: &str = "https://log5-applog-lf.fqnovel.com/service/2/device_regi
 const TAB: &str =
     "https://api5-normal-sinfonlineb.fqnovel.com/reading/bookapi/video_tab/multi_video_model/v1/";
 const MODEL: &str = "https://api5-normal-sinfonlineb.fqnovel.com/novel/player/video_model/v1/";
-const PRELOAD: &str = "https://reading.snssdk.com/novel/player/multi_video_model/preload/v1";
-const ALTERNATE_PRELOAD: &str =
-    "https://api5-normal-sinfonlineb.fqnovel.com/novel/player/multi_video_model/preload/v1";
+const MOBILE_MODEL: &str = "https://reading.snssdk.com/novel/player/video_model/v1/";
+const ALTERNATE_MOBILE_MODEL: &str =
+    "https://api5-normal-sinfonlineb.fqnovel.com/novel/player/video_model/v1/";
 const UA: &str = "com.phoenix.read/73532 (Linux; U; Android 16; zh_CN; 25053RT47C; Build/BP2A.250605.031.A3; Cronet/TTNetVersion:04657795 2026-01-23 QuicVersion:c67e9834 2025-09-08)";
 const LIMIT: usize = 2 * 1024 * 1024;
 
@@ -144,8 +144,8 @@ impl RegisteredSource {
             register_url: Url::parse(REGISTER)?,
             model_url: Url::parse(MODEL)?,
             tab_url: Url::parse(TAB)?,
-            mobile_url: Some(Url::parse(PRELOAD)?),
-            alternate_mobile_url: Url::parse(ALTERNATE_PRELOAD)?,
+            mobile_url: Some(Url::parse(MOBILE_MODEL)?),
+            alternate_mobile_url: Url::parse(ALTERNATE_MOBILE_MODEL)?,
             signer: crate::v5::Signer::new(now_ms()),
         })
     }
@@ -265,14 +265,10 @@ impl RegisteredSource {
     ) -> Result<PlaybackModel, PlaybackError> {
         let values = mobile_query(device);
         let payload = json!({
-            "biz_param": {
-                "detail_page_version": 0, "device_level": 2, "disable_digg_stat": false,
-                "disable_video_relate_book": false, "need_all_video_definition": true,
-                "need_mp4_align": false, "use_os_player": false, "use_server_dns": false,
-                "video_platform": 1024
-            },
-            "mixed_video_id_map": {"1004": [episode]},
-            "dr_scene": "preload"
+            "video_id": episode, "video_id_type": 0, "device_level": 4,
+            "need_all_video_definition": true, "need_mp4_align": false,
+            "use_os_player": false, "video_platform": 1024,
+            "source": 4, "from_video_id": ""
         });
         let body = gzip_json(&payload)?;
         let (query, headers) = self
@@ -295,7 +291,7 @@ impl RegisteredSource {
             .await
             .map_err(PlaybackError::from_request)?;
         let bytes = response_bytes(response).await?;
-        let model = PlaybackModel::response_model(&bytes, episode)?;
+        let model = PlaybackModel::single_model(&bytes, episode)?;
         match PlaybackModel::from_value(&model) {
             Err(error @ (ModelError::NoPlayableSource | ModelError::InvalidResponse)) => {
                 let url = fallback_url(&model).ok_or(error)?;
@@ -408,10 +404,10 @@ fn mobile_query(device: &Device) -> Vec<(String, String)> {
     [
         ("aid", "8662"),
         ("app_name", "novelread"),
-        ("version_code", "74532"),
-        ("version_name", "7.4.5.32"),
-        ("update_version_code", "74532"),
-        ("manifest_version_code", "74532"),
+        ("version_code", "74732"),
+        ("version_name", "7.4.7.32"),
+        ("update_version_code", "74732"),
+        ("manifest_version_code", "74732"),
         ("os", "android"),
         ("ssmix", "a"),
         ("channel", "update_64"),
@@ -706,7 +702,7 @@ mod tests {
                     assert!(
                         headers.contains("device_id=333")
                             && headers.contains("iid=444")
-                            && headers.contains("version_code=74532")
+                            && headers.contains("version_code=74732")
                     );
                     assert!(
                         headers.contains("x-medusa:")
@@ -723,9 +719,10 @@ mod tests {
                         .read_to_end(&mut decoded)
                         .unwrap();
                     let payload: Value = serde_json::from_slice(&decoded).unwrap();
-                    assert_eq!(payload["biz_param"]["device_level"], 2);
-                    assert_eq!(payload["dr_scene"], "preload");
-                    assert_eq!(payload["mixed_video_id_map"]["1004"][0], "123");
+                    assert_eq!(payload["video_id"], "123");
+                    assert_eq!(payload["device_level"], 4);
+                    assert_eq!(payload["source"], 4);
+                    assert!(payload.get("mixed_video_id_map").is_none());
                     if headers.starts_with("post /alternate?") {
                         (
                             200,
@@ -765,7 +762,7 @@ mod tests {
                         ("need_mp4_align", "0"),
                         ("source", "0"),
                         ("from_video_id", ""),
-                        ("version_code", "74532"),
+                        ("version_code", "74732"),
                         ("device_id", "333"),
                         ("iid", "444"),
                     ] {
@@ -848,6 +845,22 @@ mod tests {
         use PlaybackError as Error;
 
         for (status, body, backoff, calls, failure, tab_body) in [
+            (
+                200,
+                r#"{"code":0,"data":{"video_id":"123","video_model":{"video_list":[{"main_url":"https://media.example/clip.mp4","codec_type":"h264"}]}}}"#,
+                false,
+                1,
+                None,
+                "",
+            ),
+            (
+                200,
+                r#"{"code":0,"data":{"video_id":"999","video_model":{"video_list":[{"main_url":"https://media.example/clip.mp4"}]}}}"#,
+                false,
+                1,
+                Some(ModelError::EpisodeMissing.into()),
+                "",
+            ),
             (
                 200,
                 r#"{"code":0,"data":{"1004":{"123":{"video_model":{"video_list":[{"main_url":"https://media.example/clip.mp4","codec_type":"h264"}]}}}}}"#,

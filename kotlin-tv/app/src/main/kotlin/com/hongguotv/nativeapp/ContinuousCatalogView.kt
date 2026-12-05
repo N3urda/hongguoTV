@@ -38,6 +38,7 @@ internal class ContinuousCatalogView(
     private var enterAdded = false
     private var restorePosition: Position? = null
     private var remoteNavigation = false
+    private var searchPresentation = false
     private var sideEntry: View? = null
 
     fun setSideEntry(view: View?) {
@@ -243,6 +244,9 @@ internal class ContinuousCatalogView(
             when {
                 entries.isEmpty() && !available -> "暂无结果，可切换分类或搜索词"
                 busy -> "已加载 ${entries.size} 部 · 正在加载…"
+                failed && searchPresentation && entries.isNotEmpty() ->
+                    "已显示 ${entries.size} 部 · 更多搜索结果暂不可用$failureReason"
+                failed && searchPresentation -> "搜索结果暂不可用$failureReason"
                 failed -> "加载失败$failureReason，已保留列表 · 按「重试加载」重试"
                 available -> "已加载 ${entries.size} 部 · 向下浏览继续加载"
                 else -> "共 ${entries.size} 部 · 已加载完毕"
@@ -253,7 +257,7 @@ internal class ContinuousCatalogView(
                 failed -> "重试加载"
                 else -> "加载更多"
             }
-        next.visibility = if (available && (!remoteNavigation || failed || entries.isEmpty())) VISIBLE else GONE
+        next.visibility = if (available && (!remoteNavigation || failed || enterAdded || entries.isEmpty())) VISIBLE else GONE
         top.visibility = if (remoteNavigation) GONE else VISIBLE
         grid.nextFocusDownId =
             if (remoteNavigation) {
@@ -262,6 +266,7 @@ internal class ContinuousCatalogView(
     }
 
     fun useSearchPresentation() {
+        searchPresentation = true
         fullTitle.textSize = 18f
         fullTitle.maxLines = 1
         fullTitle.ellipsize = android.text.TextUtils.TruncateAt.END
@@ -340,29 +345,22 @@ internal class ContinuousCatalogView(
         busy = false
         failed = false
         navigating = false
-        val focusAdded = enterAdded && next.hasFocus()
+        val nextFocused = next.hasFocus()
+        val focusAdded = enterAdded && nextFocused
         enterAdded = false
         cards.notifyDataSetChanged()
         paintStatus()
         if (focusAdded && entries.size > firstNew) {
-            grid.setSelection(firstNew)
             grid.requestFocus()
-        } else if (!available && next.hasFocus()) {
+            grid.setSelection(firstNew)
+        } else if (nextFocused && next.visibility == GONE) {
             if (remoteNavigation) grid.requestFocus() else top.requestFocus()
         }
     }
 
     fun fail(problem: Throwable? = null) {
         if (closed) return
-        failureReason =
-            when (problem) {
-                is com.hongguotv.core.ContentHttpException -> "（HTTP ${problem.statusCode}）"
-                is java.net.SocketTimeoutException -> "（连接超时）"
-                is java.net.UnknownHostException -> "（无法连接网站）"
-                is java.net.SocketException -> "（网络连接中断）"
-                null -> ""
-                else -> "（响应异常）"
-            }
+        failureReason = problem?.let { "（${networkFailureReason(it) ?: "响应异常"}）" }.orEmpty()
         busy = false
         failed = true
         navigating = false

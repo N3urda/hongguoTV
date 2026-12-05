@@ -5,6 +5,9 @@ package com.hongguotv.core
 import java.io.ByteArrayOutputStream
 import java.util.UUID
 import java.util.zip.GZIPOutputStream
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 
 /**
  * 设备注册（`POST /service/2/device_register/`）。
@@ -12,11 +15,11 @@ import java.util.zip.GZIPOutputStream
  * ## 为什么需要它
  *
  * 平台的**内容接口按设备放行**，而且认的是「服务端注册过的 `device_id` + `install_id` 这一对」：
- * * App 搜索 `POST /reading/bookapi/search/tab/v` —— 未注册设备一律 `HTTP 200 + 0 字节`； 注册过的设备回 `code 0`（第 1
- *   页 6/20 条、带 `has_more` 游标可翻页）或间歇性 `100103`， **从不回空响应**。实测：同一套签名，注册前 0/6 命中，注册后 6/6 有数据。
- * * 播放 `POST /novel/player/video_model/v1/` —— 未注册设备回 `101000 服务异常`， 注册后回 `code 0` + 完整播放模型。
+ * * 历史搜索采样中，同一套签名在注册前 0/6 有数据，注册后 6/6 有数据。
+ * * 播放还必须使用匹配当前协议的签名。注册成功不保证播放成功：#179 中旧签名的设备标志让新注册设备
+ *   返回 `HTTP 200 + 0 字节`；修正签名后，同一匿名身份可取得完整播放模型。
  *
- * 也就是说「导入 sessionid 才能用」这个印象，其实是「设备没注册」。注册是**匿名**的： 不需要账号、不需要密码、不需要短信，请求里连签名头都没有。
+ * 注册是**匿名**的：不需要账号、密码或短信，也不使用账号 sessionid；这条注册请求本身不带签名头。
  *
  * ## 协议（照抓包逐字段复现）
  *
@@ -46,6 +49,7 @@ object DeviceRegister {
     /** 注册接口的域名。`is.snssdk.com` 与 `log5-applog-lf` 等价，抓包里两个都在用。 */
     private const val HOST = "https://log5-applog-lf.fqnovel.com"
     private const val PATH = "/service/2/device_register/"
+    private const val CONTENT_TYPE = "application/octet-stream;tt-data=a"
     private const val QUERY =
         "?tt_data=a&cronet_version=8d40f833_2026-03-03&ttnet_version=4.2.243.31-douyin&use_store_region_cookie=1"
     /** ttEncrypt 的固定前缀（`libEncryptor.so` 的魔数）。 */
@@ -186,7 +190,7 @@ object DeviceRegister {
         linkedMapOf(
             "User-Agent" to
                 (device["user_agent"]?.takeIf { it.isNotBlank() } ?: VendorConstants.APP_UA),
-            "Content-Type" to "application/octet-stream;tt-data=a",
+            "Content-Type" to CONTENT_TYPE,
             "log-encode-type" to "gzip",
             "x-ss-dp" to "8662",
             "x-ss-req-ticket" to now.toString(),
@@ -202,6 +206,16 @@ object DeviceRegister {
         )
 
     fun url() = HOST + PATH + QUERY
+
+    internal fun request(device: Map<String, String>): Request {
+        val now = System.currentTimeMillis()
+        val body = payload(device, now)
+        return Request.Builder().url(url())
+            .apply { headers(body, device, now).forEach { (name, value) -> header(name, value) } }
+            // OkHttp uses the request body's type for the final wire header.
+            .post(body.toRequestBody(CONTENT_TYPE.toMediaType()))
+            .build()
+    }
 
     /**
      * 解析注册响应。

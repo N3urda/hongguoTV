@@ -156,28 +156,31 @@ class DramaDiscoveryTest {
     }
 
     @Test
-    fun transientSearchFailureRetriesTheSamePageAndThenSucceeds() {
+    fun searchRetriesTheSamePageAfterTwoGatewayErrors() {
         var calls = 0
+        val delays = mutableListOf<Long>()
         val http =
             OkHttpClient.Builder()
                 .addInterceptor { chain ->
                     calls++
                     assertEquals("2", chain.request().url.queryParameter("page"))
+                    val unavailable = calls < 3
                     val body =
-                        if (calls == 1) "Bad Gateway"
+                        if (unavailable) """{"code":"upstream_unavailable","failure_reason":"resource_response_failed"}"""
                         else
                             """{"pageNum":2,"hasMore":false,"searchList":[{"series_id":"2","series_name":"测试第二页"}]}"""
                     Response.Builder()
                         .request(chain.request())
                         .protocol(Protocol.HTTP_1_1)
-                        .code(if (calls == 1) 502 else 200)
+                        .code(if (unavailable) 502 else 200)
                         .message("test")
                         .body(body.toResponseBody())
                         .build()
                 }
                 .build()
-        val result = ContentRepository(http).searchAll("测试", 2)
-        assertEquals(2, calls)
+        val result = ContentRepository(http, sleep = { delays.add(it) }).searchAll("测试", 2)
+        assertEquals(3, calls)
+        assertEquals(listOf(700L, 1500L), delays)
         assertEquals("2", result.items.single().id)
     }
 
@@ -198,8 +201,8 @@ class DramaDiscoveryTest {
                             .build()
                     }
                     .build()
-            assertThrows(IOException::class.java) { ContentRepository(http).searchAll("测试", 2) }
-            assertEquals(if (code == 502) 2 else 1, calls)
+            assertThrows(IOException::class.java) { ContentRepository(http, sleep = {}).searchAll("测试", 2) }
+            assertEquals(if (code == 502) 3 else 1, calls)
         }
     }
 

@@ -22,6 +22,79 @@ import org.robolectric.shadows.ShadowLooper
 @Config(sdk = [21, 23, 26], qualifiers = "w960dp-h540dp-land-mdpi")
 @LooperMode(LooperMode.Mode.PAUSED)
 class HomeFeedScreenTest {
+    @Test fun softwareOverloadRefreshesTheFeedSourceAndKeepsPositionWithoutOverridingPause() {
+        var reductions = 0
+        TrialRecoveryFixture(softwareReduction = { ++reductions == 1 }) { _, _ -> null }.use { f ->
+            f.player.status?.invoke(TrialStatus.READY)
+            f.player.saved = 12_345L
+            val reads = f.reads()
+            val original = get(f.screen, "clip")
+            f.player.onSoftwareOverload?.invoke()
+            pump(f.screen)
+            assertNotSame(original, get(f.screen, "clip"))
+            assertEquals(reads + 1, f.reads())
+            assertEquals(12_345L, f.player.saved)
+            assertTrue(f.player.playing)
+            f.player.status?.invoke(TrialStatus.READY)
+            f.clickStage()
+            f.player.onSoftwareOverload?.invoke()
+            pump(f.screen)
+            assertFalse(f.player.playing)
+            assertEquals("A queued overload cannot interrupt a user pause", 1, reductions)
+            f.clickStage()
+            f.player.onSoftwareOverload?.invoke()
+            pump(f.screen)
+            assertEquals(2, reductions)
+            assertEquals("No usable lower tier means no reload", reads + 1, f.reads())
+        }
+    }
+
+    @Test fun manualQualityDoesNotReloadFeedAfterOverloadOrVideoDecoderFailure() {
+        TrialRecoveryFixture(autoQualityDowngrade = false,
+            softwareReduction = { error("Automatic reduction must not run") }) { _, _ -> null }.use { f ->
+            f.player.status?.invoke(TrialStatus.READY)
+            f.player.saved = 12_345L
+            val reads = f.reads()
+            f.player.onSoftwareOverload?.invoke()
+            pump(f.screen)
+            assertEquals(reads, f.reads())
+            assertEquals(12_345L, f.player.saved)
+            f.player.onError?.invoke(androidx.media3.common.PlaybackException("injected video failure", null,
+                androidx.media3.common.PlaybackException.ERROR_CODE_DECODING_FAILED))
+            f.player.status?.invoke(TrialStatus.ERROR)
+            pump(f.screen)
+            assertEquals(reads, f.reads())
+            assertEquals(0, get(f.screen, "healAttempts"))
+        }
+    }
+
+    @Test fun softwareFallbackReopensSourceAndKeepsEpisodePositionAndPause() {
+        TrialRecoveryFixture { _, _ -> null }.use { f ->
+            f.player.status?.invoke(TrialStatus.READY)
+            f.player.saved = 12_345L
+            f.clickStage()
+            assertFalse(f.player.playing)
+            val original = get(f.screen, "clip") as TrialClip
+            val reads = f.reads()
+            f.player.softwareFallbackAvailable = true
+            f.player.onError?.invoke(androidx.media3.common.PlaybackException("injected video failure", null,
+                androidx.media3.common.PlaybackException.ERROR_CODE_DECODING_FAILED))
+            f.player.status?.invoke(TrialStatus.ERROR)
+            pump(f.screen)
+            val recovered = get(f.screen, "clip") as TrialClip
+            assertNotSame(original, recovered)
+            assertEquals(original.episodeId, recovered.episodeId)
+            assertEquals(reads + 1, f.reads())
+            assertEquals(1, f.player.softwareFallbacks)
+            assertEquals(12_345L, f.player.saved)
+            assertFalse("A decoder retry must not resume a user-paused video", f.player.playing)
+            f.player.status?.invoke(TrialStatus.ERROR)
+            pump(f.screen)
+            assertEquals("A second failure must not repeat the software retry", 1, f.player.softwareFallbacks)
+            assertEquals(reads + 1, f.reads())
+        }
+    }
+
     @Test fun stalledBufferReloadsSameEpisodeAndPositionThenStopsAfterBoundedRetries() {
         val controller = Robolectric.buildActivity(Activity::class.java).setup()
         val activity = controller.get()
@@ -464,6 +537,16 @@ class HomeFeedScreenTest {
         override fun canPrefetch() = prefetchEnabled
         override val view = View(activity)
         override var status: ((TrialStatus) -> Unit)? = null
+        override var onError: ((androidx.media3.common.PlaybackException) -> Unit)? = null
+        override var onSoftwareOverload: (() -> Unit)? = null
+        var softwareFallbackAvailable = false
+        var softwareFallbacks = 0
+        override fun trySoftwareFallback(clip: TrialClip, error: androidx.media3.common.PlaybackException): Boolean {
+            if (!softwareFallbackAvailable) return false
+            softwareFallbackAvailable = false
+            softwareFallbacks++
+            return true
+        }
         val queued = mutableMapOf<String, TrialClip>()
         var selections = 0
         var clears = 0
@@ -554,6 +637,8 @@ class HomeFeedScreenTest {
 
     private inner class TrialRecoveryFixture(
         autoPreview: Boolean = true,
+        softwareReduction: () -> Boolean = { false },
+        autoQualityDowngrade: Boolean = true,
         failure: (String, Int) -> Throwable?,
     ) : java.io.Closeable {
         private val controller = Robolectric.buildActivity(Activity::class.java).setup()
@@ -562,13 +647,14 @@ class HomeFeedScreenTest {
         val state = DramaFeedState()
         val player = Playback(activity)
         private val backend = object : Backend() {
+            override fun lowerSoftwareQuality(clip: TrialClip) = softwareReduction()
             override fun trial(series: Series): TrialClip {
                 val count = counts.computeIfAbsent(series.id) { java.util.concurrent.atomic.AtomicInteger() }.incrementAndGet()
                 failure(series.id, count)?.let { throw it }
                 return super.trial(series)
             }
         }
-        val screen = HomeFeedScreen(activity, state, listOf(TextView(activity)), {}, { _, _ -> }, { "收藏" }, backend, player, autoPreview)
+        val screen = HomeFeedScreen(activity, state, listOf(TextView(activity)), {}, { _, _ -> }, { "收藏" }, backend, player, autoPreview, autoQualityDowngrade = autoQualityDowngrade)
 
         init {
             activity.setContentView(screen)
@@ -633,7 +719,7 @@ class HomeFeedScreenTest {
         }
         val http = OkHttpClient.Builder().addInterceptor { chain ->
             val request = chain.request()
-            val compatible = request.url.encodedPath == "/novel/player/multi_video_model/preload/v1"
+            val compatible = request.url.encodedPath == "/novel/player/video_model/v1/"
             val registering = request.url.encodedPath == "/service/2/device_register/"
             val optional = request.url.encodedPath in listOf("/service/2/app_alert_check/", "/reading/crypt/registerkey")
             val body = when {

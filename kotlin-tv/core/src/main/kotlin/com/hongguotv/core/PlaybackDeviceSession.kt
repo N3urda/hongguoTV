@@ -5,10 +5,7 @@ import java.io.IOException
 import java.io.InterruptedIOException
 import java.util.UUID
 import okhttp3.CookieJar
-import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
 
 class PlaybackDeviceRegistrationException(cause: Throwable? = null) :
     IOException("播放设备注册失败，请稍后重试", cause)
@@ -16,17 +13,13 @@ class PlaybackDeviceRegistrationException(cause: Throwable? = null) :
 /** Anonymous playback identity. Register once, then keep the same identity across repositories. */
 class PlaybackDeviceSession(
     private val register: (OkHttpClient) -> DeviceRegister.Registered? = { http ->
-        val body = DeviceRegister.payload(VendorConstants.device)
-        val request = Request.Builder().url(DeviceRegister.url())
-        DeviceRegister.headers(body, VendorConstants.device).forEach { (key, value) ->
-            request.header(key, value)
-        }
-        request.post(body.toRequestBody("application/octet-stream".toMediaType()))
+        val request = DeviceRegister.request(VendorConstants.device)
         // Registration has no account cookies. Cancellation belongs to the requesting work scope.
         val transport = http.newBuilder().cookieJar(CookieJar.NO_COOKIES).build()
-        RequestScope.execute(transport.newCall(request.build())) { response ->
-            val text = try { cloudResponse(response) } catch (_: EmptyAccountResponseException) {
-                throw EmptyPlaybackResponseException("stage=register")
+        RequestScope.execute(transport.newCall(request)) { response ->
+            if (!response.isSuccessful) throw ContentHttpException(response.code)
+            val text = try { cloudResponse(response) } catch (empty: EmptyAccountResponseException) {
+                throw EmptyPlaybackResponseException("register-empty ${empty.detail}")
             }
             DeviceRegister.parse(text, response.headers("Set-Cookie"))
         }
@@ -35,6 +28,7 @@ class PlaybackDeviceSession(
     companion object {
         val shared = PlaybackDeviceSession()
         private const val EMPTY_MODEL_PREFETCH_PAUSE_MILLIS = 5_000L
+        private val EMPTY_MODEL_RECOVERY_COOLDOWN_NANOS = java.util.concurrent.TimeUnit.SECONDS.toNanos(30)
     }
 
     internal data class Profile(
@@ -48,6 +42,10 @@ class PlaybackDeviceSession(
         private val models = linkedMapOf<String, Model>()
         // Background prefetch reads only the primary model endpoint.
         @Volatile private var emptyPrimaryModelAt: Long? = null
+        @Volatile var hasPlayableModel: Boolean = false
+            private set
+
+        fun recordPlayableModel() { hasPlayableModel = true }
 
         fun recordEmptyPrimaryModel(now: Long) { emptyPrimaryModelAt = now }
 
@@ -87,13 +85,14 @@ class PlaybackDeviceSession(
 
     private var cdid = UUID.randomUUID().toString()
     @Volatile private var ready: Profile? = null
+    private var emptyModelRecoveryAt: Long? = null
 
     @Synchronized
     internal fun profile(http: OkHttpClient): Profile {
+        RequestScope.ensureActive()
         ready?.let {
             return it
         }
-        if (Thread.currentThread().isInterrupted) throw InterruptedIOException("播放请求已取消")
         return toProfile(registerDevice(http)).also { ready = it }
     }
 
@@ -103,8 +102,33 @@ class PlaybackDeviceSession(
     @Synchronized
     internal fun existing(): Profile? = ready
 
+    /** 未观测到结果的线路返回 null。 */
+    fun routeHealthy(tag: PlaybackRouteTag): Boolean? =
+        ready?.routes?.healthy(tag, System.currentTimeMillis())
+
     @Synchronized
     internal fun takeModel(id: String, owner: Any, now: Long) = ready?.takeModel(id, owner, now)
+
+    /** Recover a previously usable session only after both foreground model endpoints are empty.
+     * Empty responses alone do not establish expiry. Keep fresh sessions and failed registrations,
+     * and share the recovery cooldown across homepage/fullscreen repositories.
+     */
+    @Synchronized
+    internal fun recoverEmptyModels(
+        http: OkHttpClient,
+        expected: Profile,
+        nowNanos: Long = System.nanoTime(),
+    ): Profile? {
+        RequestScope.ensureActive()
+        ready?.let { if (it !== expected) return it }
+        if (!expected.hasPlayableModel) return null
+        if (emptyModelRecoveryAt?.let { nowNanos - it < EMPTY_MODEL_RECOVERY_COOLDOWN_NANOS } == true)
+            return null
+        emptyModelRecoveryAt = nowNanos
+        val replaced = rotate(http, expected)
+        RequestScope.ensureActive()
+        return if (replaced) ready else null
+    }
 
     /**
      * 在调用方的失败期限制内尝试替换匿名身份，部分历史采样有效，但不保证恢复。
@@ -114,6 +138,7 @@ class PlaybackDeviceSession(
     @Synchronized
     internal fun rotate(http: OkHttpClient, expected: Profile? = null): Boolean {
         if (Thread.currentThread().isInterrupted) return false
+        RequestScope.ensureActive()
         // 共享会话的其他仓库实例已替换该失败身份，直接复用。
         if (expected != null && ready !== expected && ready != null) return true
         val device =
@@ -126,6 +151,7 @@ class PlaybackDeviceSession(
                 return false
             }
         if (!validDevice(device)) return false
+        RequestScope.ensureActive()
         cdid = UUID.randomUUID().toString()
         ready = toProfile(device)
         return true
@@ -134,14 +160,15 @@ class PlaybackDeviceSession(
     private fun registerDevice(http: OkHttpClient): DeviceRegister.Registered {
         val device =
             try {
-                register(http) ?: throw PlaybackDeviceRegistrationException()
+                register(http)
             } catch (error: InterruptedIOException) {
                 throw error
             } catch (error: IOException) {
+                RequestScope.ensureActive()
                 throw PlaybackDeviceRegistrationException(error)
             }
-        if (!validDevice(device)) throw PlaybackDeviceRegistrationException()
-        if (Thread.currentThread().isInterrupted) throw InterruptedIOException("播放请求已取消")
+        RequestScope.ensureActive()
+        if (device == null || !validDevice(device)) throw PlaybackDeviceRegistrationException()
         return device
     }
 

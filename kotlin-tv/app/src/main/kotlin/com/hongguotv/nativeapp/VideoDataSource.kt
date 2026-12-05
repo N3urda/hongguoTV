@@ -11,7 +11,9 @@ import androidx.media3.datasource.DataSpec
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.extractor.DefaultExtractorsFactory
 import androidx.media3.extractor.mp4.Mp4Extractor
+import com.hongguotv.core.PlaybackDiagnosticException
 import com.hongguotv.core.RemoteVideo
+import java.io.IOException
 
 /** Identify disposable samples so the video renderer can catch up before decoding them. */
 @androidx.media3.common.util.UnstableApi
@@ -49,7 +51,14 @@ class VideoDataSource(private val video: RemoteVideo) : BaseDataSource(true) {
         return remaining
     }
 
-    override fun read(target: ByteArray, targetOffset: Int, length: Int): Int {
+    override fun read(target: ByteArray, targetOffset: Int, length: Int): Int = try {
+        readSegment(target, targetOffset, length)
+    } catch (error: IOException) {
+        error.addSuppressed(PlaybackDiagnosticException("stage=media-range"))
+        throw error
+    }
+
+    private fun readSegment(target: ByteArray, targetOffset: Int, length: Int): Int {
         if (length == 0) return 0
         if (remaining == 0L) return C.RESULT_END_OF_INPUT
         val cached = if (reader == null) video.cachedBytes(position) else 0

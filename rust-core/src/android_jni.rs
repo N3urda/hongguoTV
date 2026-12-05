@@ -147,7 +147,12 @@ pub extern "system" fn Java_com_hongguotv_core_RustPlaybackCore_nativeVideoDecod
     }
     let rows: Vec<_> = flags
         .iter()
-        .map(|value| (value & 1 != 0, value & 2 != 0))
+        .map(|value| crate::VideoDecoder {
+            software_only: value & 1 != 0,
+            supports_format: value & 2 != 0,
+            hardware_accelerated: value & 4 != 0,
+            supports_compatible_hardware: value & 8 != 0,
+        })
         .collect();
     let order: Vec<_> = crate::video_decoder_order(&rows)
         .into_iter()

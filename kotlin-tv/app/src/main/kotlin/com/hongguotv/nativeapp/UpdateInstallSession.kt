@@ -16,6 +16,10 @@ import java.io.File
 internal object UpdateInstallSession {
     fun submit(context: Context, apk: File): Int {
         val installer = context.packageManager.packageInstaller
+        val preferences = context.getSharedPreferences("update_install_session", 0)
+        val previous = preferences.getInt("active", -1)
+        if (previous >= 0) runCatching { installer.abandonSession(previous) }
+        preferences.edit().remove("active").remove("result_text").apply()
         val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
         params.setAppPackageName(context.packageName)
         params.setSize(apk.length())
@@ -69,7 +73,7 @@ class UpdateInstallResultActivity : Activity() {
             if (!opened) {
                 preferences.edit().remove("active").apply()
                 runCatching { packageManager.packageInstaller.abandonSession(id) }
-                val message = "系统安装会话无法打开确认页，请继续使用 U 盘安装"
+                val message = "系统安装会话无法打开确认页，请返回更新页选择常规安装或保存安装包"
                 preferences.edit().putString("result_text", message).apply()
                 Toast.makeText(this, message, Toast.LENGTH_LONG).show()
             }
@@ -78,11 +82,20 @@ class UpdateInstallResultActivity : Activity() {
             // 仅记录状态码，不记录可能包含文件路径的系统错误正文。
             android.util.Log.i("HongguoTV", "Update session result status=$status")
             if (status != PackageInstaller.STATUS_SUCCESS) {
-                val message = "系统安装未完成（状态 $status），可使用 U 盘安装"
+                val message = installResultMessage(status)
                 preferences.edit().putString("result_text", message).apply()
                 Toast.makeText(this, message, Toast.LENGTH_LONG).show()
             }
         }
         finish()
     }
+}
+
+internal fun installResultMessage(status: Int): String = when (status) {
+    PackageInstaller.STATUS_FAILURE_ABORTED -> "安装已取消，可返回更新页重试或保存安装包。"
+    PackageInstaller.STATUS_FAILURE_BLOCKED -> "系统阻止安装，请允许未知来源，或保存安装包后用文件管理器打开。"
+    PackageInstaller.STATUS_FAILURE_STORAGE -> "存储空间不足，请清理空间后重试。"
+    PackageInstaller.STATUS_FAILURE_CONFLICT -> "安装包与已安装应用冲突，请确认旧版来源和签名；无需先卸载，可保存安装包排查。"
+    PackageInstaller.STATUS_FAILURE_INCOMPATIBLE -> "系统认为安装包不兼容，可返回更新页保存安装包并检查系统版本。"
+    else -> "系统安装未完成（状态 $status），可返回更新页选择其他安装方式或保存安装包。"
 }

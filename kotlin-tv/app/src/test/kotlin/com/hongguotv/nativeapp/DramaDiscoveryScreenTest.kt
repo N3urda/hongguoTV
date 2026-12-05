@@ -1,13 +1,16 @@
 package com.hongguotv.nativeapp
 
+import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.EditText
 import android.widget.TextView
 import com.hongguotv.core.*
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Future
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import okhttp3.*
 import okhttp3.ResponseBody.Companion.toResponseBody
 import org.json.JSONArray
@@ -37,6 +40,20 @@ class DramaDiscoveryScreenTest {
     private fun texts(view: View): List<TextView> =
         if (view is ViewGroup) (0 until view.childCount).flatMap { texts(view.getChildAt(it)) }
         else if (view is TextView) listOf(view) else emptyList()
+
+    private fun awaitStartup(activity: MainActivity) {
+        val library = get(activity, "library") as Library
+        (get(library, "loader") as ExecutorService).submit {}.get(5, TimeUnit.SECONDS)
+        val account = get(activity, "cloudAccount") as AccountController
+        (get(account, "worker") as ExecutorService).submit {}.get(5, TimeUnit.SECONDS)
+        ShadowLooper.idleMainLooper()
+    }
+
+    private fun switchTab(activity: MainActivity, tab: Int) {
+        MainActivity::class.java.getDeclaredMethod("switchTab", Int::class.javaPrimitiveType)
+            .apply { isAccessible = true }
+            .invoke(activity, tab)
+    }
 
     private fun pump(activity: MainActivity) {
         (get(activity, "workJob") as? Future<*>)?.get(5, TimeUnit.SECONDS)
@@ -115,15 +132,75 @@ class DramaDiscoveryScreenTest {
     }
 
     @Test
+    fun searchRendersMatchesBeforePagingAndCanRetryAnUnavailablePage() {
+        val controller = Robolectric.buildActivity(MainActivity::class.java).create().visible()
+        val activity = controller.get()
+        try {
+            val pages = CopyOnWriteArrayList<Int>()
+            val recovered = AtomicBoolean(false)
+            val http = OkHttpClient.Builder().addInterceptor { chain ->
+                val request = chain.request()
+                var status = 200
+                val payload = if (request.url.encodedPath == "/api/search/result") {
+                    val page = request.url.queryParameter("page")!!.toInt()
+                    pages += page
+                    when {
+                        page == 1 -> """{"pageNum":1,"hasMore":true,"searchList":[{"series_id":"101","series_name":"海洋之恋"}]}"""
+                        recovered.get() -> """{"pageNum":2,"hasMore":false,"searchList":[{"series_id":"102","series_name":"海洋之恋第二季"}]}"""
+                        else -> {
+                            status = 502
+                            """{"code":"upstream_unavailable","failure_reason":"resource_response_failed"}"""
+                        }
+                    }
+                } else """{"suggest_list":[]}"""
+                Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
+                    .code(status).message("test").body(payload.toResponseBody()).build()
+            }.build()
+            set(activity, "repository", ContentRepository(http, sleep = {}))
+            awaitStartup(activity)
+            set(activity, "foreground", true)
+            switchTab(activity, 7)
+            val panel = get(activity, "tvSearchPanel") as TvSearchPanel
+            panel.input.setText("海洋之恋")
+            panel.searchButton.performClick()
+            val firstPage = get(activity, "workJob")
+            pump(activity)
+            val browser = get(activity, "continuousCatalog") as ContinuousCatalogView
+            assertSame("Showing matches must not start a speculative load", firstPage, get(activity, "workJob"))
+            assertEquals(listOf(1), pages)
+            assertEquals(1, browser.grid.adapter.count)
+            assertTrue(browser.grid.hasFocus())
+
+            val down = KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_DOWN)
+            browser.grid.dispatchKeyEvent(down)
+            pump(activity)
+            assertEquals(listOf(1, 2, 2, 2), pages)
+            assertEquals(1, browser.grid.adapter.count)
+            assertEquals("101", browser.capture()?.id)
+            assertTrue(texts(browser).any { "更多搜索结果暂不可用（HTTP 502）" in it.text })
+            assertEquals("重试加载", browser.next.text.toString())
+
+            recovered.set(true)
+            browser.grid.dispatchKeyEvent(down)
+            assertTrue(browser.next.hasFocus())
+            browser.next.performClick()
+            assertTrue(browser.next.hasFocus())
+            pump(activity)
+            assertEquals(listOf(1, 2, 2, 2, 2), pages)
+            val adapter = browser.grid.adapter
+            assertEquals(listOf("101", "102"), (0 until adapter.count).map { (adapter.getItem(it) as Series).id })
+            assertTrue(browser.grid.hasFocus())
+        } finally {
+            controller.destroy()
+        }
+    }
+
+    @Test
     fun combinedFiltersPagingSearchAndReturnKeepServerConditionsAndSelection() {
         val controller = Robolectric.buildActivity(MainActivity::class.java).create()
         val activity = controller.get()
         try {
-            val library = get(activity, "library") as Library
-            (get(library, "loader") as ExecutorService).submit {}.get(5, TimeUnit.SECONDS)
-            val account = get(activity, "cloudAccount") as AccountController
-            (get(account, "worker") as ExecutorService).submit {}.get(5, TimeUnit.SECONDS)
-            ShadowLooper.idleMainLooper()
+            awaitStartup(activity)
             val requests = java.util.concurrent.CopyOnWriteArrayList<Request>()
             val failNext = java.util.concurrent.atomic.AtomicBoolean(false)
             set(
@@ -148,11 +225,7 @@ class DramaDiscoveryScreenTest {
                 ),
             )
             set(activity, "foreground", true)
-            MainActivity::class
-                .java
-                .getDeclaredMethod("switchTab", Int::class.javaPrimitiveType)
-                .apply { isAccessible = true }
-                .invoke(activity, 1)
+            switchTab(activity, 1)
             pump(activity)
             val root = activity.findViewById<View>(android.R.id.content)
             assertNull(get(activity, "searchInput"))

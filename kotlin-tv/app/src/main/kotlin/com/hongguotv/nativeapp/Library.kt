@@ -64,11 +64,44 @@ class Library(context: Context) {
             viewing = viewing.copy(seasonAutoplay = value)
             put("seasonAutoplay", value)
         }
-    var forceSoftwareDecoding: Boolean
-        get() = viewing.forceSoftwareDecoding
+    /** 整部看完后自动播放相关剧单里的下一部。 */
+    var seriesAutoplay: Boolean
+        get() = viewing.seriesAutoplay
         set(value) {
-            viewing = viewing.copy(forceSoftwareDecoding = value)
-            put("forceSoftwareDecoding", value)
+            viewing = viewing.copy(seriesAutoplay = value)
+            put("seriesAutoplay", value)
+        }
+    internal var videoDecoderMode: VideoDecoderMode
+        get() = viewing.videoDecoderMode
+        set(value) {
+            viewing = viewing.copy(videoDecoderMode = value)
+            put("videoDecoderMode", value.name)
+        }
+    var autoQualityDowngrade: Boolean
+        get() = viewing.autoQualityDowngrade
+        set(value) {
+            viewing = viewing.copy(autoQualityDowngrade = value)
+            put("autoQualityDowngrade", value)
+        }
+    var showNetworkSpeed: Boolean
+        get() = viewing.showNetworkSpeed
+        set(value) {
+            viewing = viewing.copy(showNetworkSpeed = value)
+            put("showNetworkSpeed", value)
+        }
+    var portraitPlayback: Boolean
+        get() = viewing.portraitPlayback
+        set(value) {
+            viewing = viewing.copy(portraitPlayback = value)
+            put("portraitPlayback", value)
+        }
+    /** 固定播放线路；AUTO 表示按健康度自动轮换。设置立即对所有会话生效。 */
+    internal var playbackRoute: PlaybackRouteTag
+        get() = viewing.playbackRoute
+        set(value) {
+            viewing = viewing.copy(playbackRoute = value)
+            put("playbackRouteTag", value.name)
+            PlaybackRoutePreference.pinned = value
         }
     var homeAutoplay: Boolean
         get() = viewing.homeAutoplay
@@ -153,6 +186,7 @@ class Library(context: Context) {
                     .onSuccess { (loaded, cached, stamps) ->
                         index = loaded.first
                         viewing = loaded.second
+                        PlaybackRoutePreference.pinned = viewing.playbackRoute
                         homes.putAll(cached)
                         homeSavedAt.putAll(stamps)
                         ready.forEach { it() }

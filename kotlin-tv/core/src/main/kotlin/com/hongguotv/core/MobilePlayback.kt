@@ -37,8 +37,8 @@ internal object MobilePlayback {
 
     private fun query(device: Map<String, String>, currentApp: Boolean = false): Map<String, String> =
         if (currentApp) linkedMapOf("aid" to "8662", "app_name" to "novelread",
-            "version_code" to "74532", "version_name" to "7.4.5.32", "update_version_code" to "74532",
-            "manifest_version_code" to "74532", "os" to "android", "ssmix" to "a",
+            "version_code" to "74732", "version_name" to "7.4.7.32", "update_version_code" to "74732",
+            "manifest_version_code" to "74732", "os" to "android", "ssmix" to "a",
             "channel" to "update_64", "device_platform" to "android", "device_type" to "25053RT47C",
             "device_brand" to "Redmi", "os_version" to "16", "os_api" to "36",
             "ac" to "wifi", "language" to "zh", "host_abi" to "arm64-v8a",
@@ -87,23 +87,27 @@ internal object MobilePlayback {
         signer: MobilePlaybackSigner,
         now: Long,
         host: String? = null,
+        acceptable: (Rendition) -> Boolean = { true },
     ): StreamLadder {
         require(id.matches(Regex("[0-9]{1,30}")))
         RequestScope.ensureActive()
         val currentApp = signer.currentAppProtocol
         val query = query(device, currentApp) + ("_rticket" to now.toString())
         val origin = host ?: if (currentApp) "reading.snssdk.com" else PRIMARY_MODEL_HOST
-        val endpoint = if (currentApp) "https://$origin/novel/player/multi_video_model/preload/v1"
+        val endpoint = if (currentApp) "https://$origin/novel/player/video_model/v1/"
             else "https://$origin/novel/player/multi_video_model/player/v1"
         val url = endpoint
             .toHttpUrl().newBuilder().apply { query.forEach { (k,v) -> addQueryParameter(k,v) } }.build()
-        // TV uses platform decoders, not the official app's bytevc2 decoder.
-        // Level 3 can return only bytevc2; level 1 negotiates compatible renditions.
-        val payload = JSONObject("""{"biz_param":{"detail_page_version":0,"device_level":1,"disable_digg_stat":false,"disable_video_relate_book":false,"need_all_video_definition":true,"need_mp4_align":false,"use_os_player":false,"use_server_dns":false,"video_platform":1024},"mixed_video_id_map":{"1004":["$id"]},"dr_scene":"player"}""")
-        if (currentApp) {
-            payload.getJSONObject("biz_param").put("device_level", 2)
-            payload.put("dr_scene", "preload")
-        }
+        // The current app requests one episode with a flat payload. The batch preload
+        // endpoint can return an empty body even when this same session can play it.
+        // Level 4/platform 1024 retains HEVC; compatibleLadder negotiates a TV codec
+        // if the service supplies only its app-specific bytevc2 codec.
+        val payload = if (currentApp) JSONObject()
+            .put("video_id", id).put("video_id_type", 0).put("device_level", 4)
+            .put("need_all_video_definition", true).put("need_mp4_align", false)
+            .put("use_os_player", false).put("video_platform", 1024)
+            .put("source", 4).put("from_video_id", "")
+        else JSONObject("""{"biz_param":{"detail_page_version":0,"device_level":1,"disable_digg_stat":false,"disable_video_relate_book":false,"need_all_video_definition":true,"need_mp4_align":false,"use_os_player":false,"use_server_dns":false,"video_platform":1024},"mixed_video_id_map":{"1004":["$id"]},"dr_scene":"player"}""")
         val output = ByteArrayOutputStream()
         GZIPOutputStream(output).use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
         val bytes = output.toByteArray()
@@ -141,19 +145,28 @@ internal object MobilePlayback {
             val data = root.optJSONObject("data")
                 ?: throw PlaybackSourceException(PlaybackSourceException.Reason.INVALID_RESPONSE)
             val entries = data.optJSONObject("1004") ?: data
-            val model = PlaybackModels.objectValue(entries.optJSONObject(id)?.opt("video_model"))
+            val model = (if (currentApp) PlaybackModels.objectValue(data.opt("video_model")) else null)
+                ?: PlaybackModels.objectValue(entries.optJSONObject(id)?.opt("video_model"))
                 ?: throw PlaybackSourceException(PlaybackSourceException.Reason.NO_PLAYABLE_SOURCE)
             val rows = PlaybackModels.renditions(model)
-            if (rows.isEmpty() && currentApp) return@execute compatibleLadder(model, transport)
+            if (currentApp) return@execute compatibleLadder(model, transport, rows, acceptable)
             if (rows.isEmpty()) throw PlaybackSourceException(PlaybackSourceException.Reason.NO_PLAYABLE_SOURCE)
             StreamLadder(rows)
         }
     }
 
     /** App-provided VOD codec negotiation; no website or account headers. */
-    private fun compatibleLadder(model: JSONObject, transport: OkHttpClient): StreamLadder {
+    internal fun compatibleLadder(
+        model: JSONObject,
+        transport: OkHttpClient,
+        initial: List<Rendition> = emptyList(),
+        acceptable: (Rendition) -> Boolean = { true },
+    ): StreamLadder {
+        if (initial.any(acceptable)) return StreamLadder(initial)
         val endpoint = PlaybackModels.fallback(model)
-            ?: throw PlaybackSourceException(PlaybackSourceException.Reason.NO_PLAYABLE_SOURCE)
+            ?: return initial.takeIf { it.isNotEmpty() }?.let(::StreamLadder)
+                ?: throw PlaybackSourceException(PlaybackSourceException.Reason.NO_PLAYABLE_SOURCE)
+        val candidates = initial.toMutableList()
         for (codec in listOf("1", "3")) {
             RequestScope.ensureActive()
             val url = endpoint.toHttpUrl().newBuilder().setQueryParameter("codec_type", codec).build()
@@ -171,8 +184,10 @@ internal object MobilePlayback {
                     ?: throw PlaybackSourceException(PlaybackSourceException.Reason.INVALID_RESPONSE)
                 PlaybackModels.renditions(data)
             }
-            if (rows.isNotEmpty()) return StreamLadder(rows)
+            candidates += rows.filter { row -> candidates.none { it.url == row.url } }
+            if (rows.any(acceptable)) return StreamLadder(candidates)
         }
+        if (candidates.isNotEmpty()) return StreamLadder(candidates)
         throw PlaybackSourceException(PlaybackSourceException.Reason.NO_PLAYABLE_SOURCE)
     }
 }

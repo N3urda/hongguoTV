@@ -37,6 +37,15 @@ class PlaybackStallGuardTest {
         assertTrue(guard.offer("1", 80_000, 10, true))
     }
 
+    @Test fun frameMetadataKeepsPlaybackActiveWithFrozenDecoderCounters() {
+        val guard = PlaybackStallGuard()
+        repeat(26) { second ->
+            assertFalse(guard.offer("1", second * 1000L, 10, true, videoFrameSequence = second * 25L))
+        }
+        assertFalse(guard.offer("1", 44_999, 10, true, videoFrameSequence = 625L))
+        assertTrue(guard.offer("1", 45_000, 10, true, videoFrameSequence = 625L))
+    }
+
     @Test fun audioOnlyOrMissingEpisodeNeverTriggers() {
         val guard = PlaybackStallGuard()
         assertFalse(guard.offer("1", 0, null, true))

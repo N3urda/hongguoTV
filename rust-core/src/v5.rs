@@ -377,7 +377,7 @@ impl Signer {
     ) -> String {
         let query = sm3(query.as_bytes());
         let digest = f13(&query, &md5(body), ts, true);
-        let flags = [0x44, 0x80, 0, 0, 0, 0, 0, 0];
+        let flags = [0u8; 8];
         let token = format!("A{}", self.nonce);
         let brand = who
             .get("device_brand")
@@ -459,7 +459,7 @@ impl Signer {
         p.s(16, &token);
         p.n(17, ts as u64 * 2);
         p.s(20, "none");
-        p.sint(21, 312);
+        p.sint(21, 369);
         p.b(23, &env.0);
         p.s(24,r#"{"cmr":16777216,"cmr2":16777216,"un_h":11,"vpn":0,"kd":0,"dyn":"","do":1,"tk":true}"#);
         let nonce = entropy.nonce;

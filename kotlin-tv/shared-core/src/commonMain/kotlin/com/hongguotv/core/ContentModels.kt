@@ -55,7 +55,11 @@ data class Rendition(
  * All playable renditions of one episode. Capability-first selection: TV boxes commonly cap AVC
  * decoders at 1920x1088 with width/height checked independently, rejecting portrait sizes.
  */
-class StreamLadder(val renditions: List<Rendition>) {
+class StreamLadder(
+    val renditions: List<Rendition>,
+    /** Optional higher-quality sources, verified with their own short startup budget. */
+    val qualityUpgrades: List<Rendition> = emptyList(),
+) {
     // Ascending order: a greater element is the better tier (higher quality, h264 over others).
     // maxWithOrNull picks the best tier; minWithOrNull yields the closest-below fallback.
     private val better =
@@ -70,16 +74,12 @@ class StreamLadder(val renditions: List<Rendition>) {
             ?: pool.minWithOrNull(better)
     }
 
-    /** select() first, then every lower or equal tier best-first for verified downgrade. */
+    /** Playback limits and failed capability checks also constrain every alternate. */
     fun playbackOrder(
         maxQuality: Int,
         supported: (Rendition) -> Boolean = { true },
     ): List<Rendition> {
-        val pick = select(maxQuality, supported) ?: return emptyList()
-        val alternates =
-            renditions
-                .filter { it !== pick && it.quality <= pick.quality }
-                .sortedWith(better.reversed())
-        return listOf(pick) + alternates
+        return renditions.filter { it.quality <= maxQuality && supported(it) }
+            .sortedWith(better.reversed())
     }
 }
