@@ -381,6 +381,7 @@ class MainActivity : Activity() {
     private var waitForEmptyPlaybackModels = false
     private val slowRecoveryAllowed get() = allowSlowRecovery || waitForEmptyPlaybackModels
     private var playbackPreparationUntil = 0L
+    private var waitingForPlaybackNetwork = false
     private var recoveryAction: TextView? = null
     private var retryAutoplay = true
     private var foreground = false
@@ -573,6 +574,7 @@ class MainActivity : Activity() {
                         val counters = p.videoDecoderCounters?.also { it.ensureUpdated() }
                         val videoFrameSequence = playerDiagnostics?.videoFrameSequence ?: 0L
                         if (recoverStalledFirstFrame(p, now, counters, videoFrameSequence)) return@let
+                        if (recoverStalledBuffering(p, now)) return@let
                         if (stallGuard.offer(
                             episodeId = detail?.episodes?.getOrNull(episodeIndex).orEmpty(),
                             now = now,
@@ -3444,7 +3446,7 @@ class MainActivity : Activity() {
                         }
 
                         override fun onPlayerError(error: PlaybackException) {
-                            if (active()) playerFailure(error)
+                            if (active() && !playError) playerFailure(error)
                         }
                     }
                 playerListener = listener
@@ -3776,6 +3778,7 @@ class MainActivity : Activity() {
         main.removeCallbacks(recoveryCountdown)
         retryPending = false
         autoRecovery = false
+        waitingForPlaybackNetwork = false
     }
 
     private fun showRecoveryStatus(remainingMillis: Long) {
@@ -3793,8 +3796,19 @@ class MainActivity : Activity() {
 
     private fun scheduleRecovery() {
         if (!foreground || !playError || !autoRecovery || retryPending) return
+        if (recovery.remaining && (slowRecoveryAllowed || !recovery.slow) && !networkAvailable()) {
+            waitingForPlaybackNetwork = true
+            playbackText.text =
+                "$lastPlaybackFailure\n网络已断开，联网后自动续播 · 第 ${episodeIndex+1} 集 ${formatTime(retryPosition)}"
+            return
+        }
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (waitingForPlaybackNetwork) {
+            waitingForPlaybackNetwork = false
+            playbackPreparationUntil = now + PLAYBACK_PREPARATION_MILLIS
+        }
         if (!recovery.remaining || (!slowRecoveryAllowed &&
-            (recovery.slow || android.os.SystemClock.elapsedRealtime() >= playbackPreparationUntil))) {
+            (recovery.slow || now >= playbackPreparationUntil))) {
             autoRecovery = false
             playbackText.text = (if (recovery.remaining)
                 "$lastPlaybackFailure\n快速恢复暂未成功，可立即重试、换集或选择继续等待。"
@@ -3805,14 +3819,9 @@ class MainActivity : Activity() {
             }
             return
         }
-        if (!networkAvailable()) {
-            playbackText.text =
-                "$lastPlaybackFailure\n网络已断开，联网后自动续播 · 第 ${episodeIndex+1} 集 ${formatTime(retryPosition)}"
-            return
-        }
         val plannedDelay = recovery.delayMillis ?: return
         val delay = if (slowRecoveryAllowed) plannedDelay else minOf(plannedDelay,
-            (playbackPreparationUntil - android.os.SystemClock.elapsedRealtime()).coerceAtLeast(0))
+            (playbackPreparationUntil - now).coerceAtLeast(0))
         recoveryScheduledAt = android.os.SystemClock.uptimeMillis()
         recoveryDelayMillis = delay
         showRecoveryStatus(delay)
@@ -4332,11 +4341,10 @@ class MainActivity : Activity() {
     }
 
     private fun playerFailure(problem: Throwable) {
-        // 已稳定出画面后的新故障开启新的快速恢复窗口，不能沿用几分钟前的启动截止时间。
+        // 已出画后的故障重新计时。本集保留已用的恢复次数，避免一直重试同一位置。
         if (!waitingForFirstFrame && !playError) {
             playbackPreparationUntil = android.os.SystemClock.elapsedRealtime() + PLAYBACK_PREPARATION_MILLIS
             allowSlowRecovery = false
-            recovery.reset()
         }
         waitForEmptyPlaybackModels = hasEmptyPlaybackModels(problem)
         lastPlaybackFailure = playbackFailureSummary(problem)
@@ -4398,6 +4406,15 @@ class MainActivity : Activity() {
         }
         playError = true
         player?.pause()
+        if (video != null && problem is PlaybackException &&
+            (problem.errorCode in 2000..2999 || problem.errorCode == PlaybackException.ERROR_CODE_TIMEOUT)
+        ) {
+            // An index probe can still succeed on a source that stalled later in the episode.
+            detail?.episodes?.getOrNull(episodeIndex)?.let { recentPlaybackSources.forget(it, currentRendition) }
+            player?.stop()
+            video?.close()
+            video = null
+        }
         setTouchOverlayVisible(touchControls)
         hud.visibility = View.VISIBLE
         controls.removeAllViews()
@@ -4556,6 +4573,7 @@ class MainActivity : Activity() {
     private fun waitForEpisodeFrame(resetRetry: Boolean) {
         waitingForFirstFrame = true
         resetFirstFrameObservation()
+        stallGuard.suspendObservation()
         if (resetRetry) firstFrameRetried = false
     }
 
@@ -4620,6 +4638,19 @@ class MainActivity : Activity() {
             android.util.Log.w("HGPlayback", "Restarting episode=${episodeIndex + 1} after first-frame stall state=$state")
             playEpisode(episodeIndex, startPosition, recovering = true, recreateView = true)
         }
+        return true
+    }
+
+    private fun recoverStalledBuffering(p: ExoPlayer, now: Long): Boolean {
+        val eligible = playbackReady && !waitingForFirstFrame && !playError && !sleepStopped &&
+            video != null && relaySessionId == null && p.playbackState == Player.STATE_BUFFERING &&
+            p.playWhenReady && p.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE &&
+            pendingSeek == null && pendingEpisodeTarget == null && episodePanel == null && !playerModalOpen() &&
+            p.currentMediaItem?.mediaId == detail?.episodes?.getOrNull(episodeIndex)
+        if (!stallGuard.bufferingStalled(now, p.currentPosition, p.bufferedPosition, eligible)) return false
+        playerFailure(PlaybackException(
+            "视频缓冲超时", PlaybackDiagnosticException("stage=media-buffer"), PlaybackException.ERROR_CODE_TIMEOUT,
+        ))
         return true
     }
 
@@ -5025,7 +5056,7 @@ class MainActivity : Activity() {
         lateinit var speed: TextView
         speed = item(primary, "倍速 ${PlaybackSpeed.label(library.playbackSpeed)}", "speed") { showSpeedPicker(speed) }
         lateinit var qualityButton: TextView
-        qualityButton = item(primary, "清晰度 ${library.maxQuality}P", "quality") { showQualityPicker(qualityButton, true) }
+        qualityButton = item(primary, "清晰度", "quality") { showQualityPicker(qualityButton, true) }
         lateinit var danmaku: TextView
         danmaku = item(secondary, "弹幕设置", "danmaku") { social.settings(danmaku) }
         lateinit var comments: TextView
@@ -5085,7 +5116,7 @@ class MainActivity : Activity() {
 
     private fun showPlaybackSettings(anchor: TextView) {
         tvTools.choose("更多设置", listOf(
-            "清晰度 ${library.maxQuality}P", "解码方式 ${library.videoDecoderMode.label}",
+            "清晰度上限 ${library.maxQuality}P", "解码方式 ${library.videoDecoderMode.label}",
             "播放线路 ${library.playbackRoute.label}",
             "画面 ${library.frameMode.label}",
             "定时 ${sleepTimer.label()}", "从头播放", "高级设置",
@@ -5226,16 +5257,15 @@ class MainActivity : Activity() {
 
     private fun showQualityPicker(anchor: TextView, inPlayer: Boolean) {
         val options = PlaybackQuality.options
-        tvTools.choose("全局默认清晰度", options.map { "${it}P" }, anchor, { index ->
+        tvTools.choose("全局清晰度上限", options.map { "${it}P" }, anchor, { index ->
             val target = options[index]
             val retryFullHd = target == 1080 && currentRendition?.quality?.let { it in 1 until target } == true
             val changed = library.maxQuality != target ||
-                (inPlayer && (retryFullHd || qualityRecovery.limited(detail?.episodes?.getOrNull(episodeIndex))))
+                (inPlayer && (playError || retryFullHd || qualityRecovery.limited(detail?.episodes?.getOrNull(episodeIndex))))
             qualityRecovery.clear()
             recentPlaybackSources.clear()
             library.maxQuality = target
-            if (anchor.tag != "playback-settings")
-                anchor.text = (if (inPlayer) "清晰度 " else "默认清晰度  ·  ") + "${target}P"
+            if (!inPlayer) anchor.text = "默认清晰度  ·  ${target}P"
             if (inPlayer && changed)
                 playEpisode(episodeIndex, if (playError) retryPosition else currentPosition(),
                     if (playError) retryAutoplay else player?.playWhenReady ?: requestedAutoplay)

@@ -611,6 +611,61 @@ class PlaybackQueueTest {
     }
 
     @Test
+    fun stalledMidEpisodeBufferingKeepsPositionAndDiscardsTheFailedSource() = fixture { activity, fake, library, opened ->
+        set(activity, "video", opened.video)
+        set(activity, "currentRendition", opened.rendition)
+        val recent = get(activity, "recentPlaybackSources") as PlaybackSourceCache
+        recent.remember("101", checkNotNull(opened.rendition), library.maxQuality)
+        val budget = get(activity, "recovery") as RecoveryBudget
+        assertTrue(budget.consume())
+        fake.position = 12_500
+        fake.bufferedPosition = 12_500
+        fake.state = Player.STATE_BUFFERING
+        (get(activity, "tick") as Runnable).run()
+        ShadowLooper.idleMainLooper(12, TimeUnit.SECONDS)
+        fake.bufferedPosition += 400
+        ShadowLooper.idleMainLooper(12, TimeUnit.SECONDS)
+        assertEquals(false, get(activity, "playError"))
+        fake.playing = false
+        ShadowLooper.idleMainLooper(25, TimeUnit.SECONDS)
+        assertEquals(false, get(activity, "playError"))
+        fake.playing = true
+        ShadowLooper.idleMainLooper(20, TimeUnit.SECONDS)
+        assertEquals(false, get(activity, "playError"))
+        ShadowLooper.idleMainLooper(1, TimeUnit.SECONDS)
+
+        assertEquals(true, get(activity, "playError"))
+        assertEquals(12_500L, get(activity, "retryPosition"))
+        assertTrue((get(activity, "lastPlaybackDetail") as String).contains("stage=media-buffer"))
+        assertNull(recent.find("101", library.maxQuality))
+        assertTrue(fake.calls.contains("stop"))
+        assertEquals(1, budget.attempts)
+    }
+
+    @Test
+    fun reconnectingAfterPreparationDeadlineStillSchedulesRecovery() = fixture { activity, _, _, _ ->
+        val manager = NetworkCompat.manager(activity)
+        val shadow = org.robolectric.Shadows.shadowOf(manager)
+        val network = checkNotNull(manager.activeNetwork)
+        val active = checkNotNull(manager.activeNetworkInfo)
+        val capabilities = org.robolectric.shadows.ShadowNetworkCapabilities.newInstance()
+        org.robolectric.Shadows.shadowOf(capabilities).addCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        shadow.setNetworkCapabilities(network, capabilities)
+        shadow.setActiveNetworkInfo(null)
+        try {
+            invoke(activity, "playerFailure", java.net.SocketTimeoutException())
+            assertTrue((get(activity, "playbackText") as TextView).text.contains("网络已断开"))
+            ShadowLooper.idleMainLooper(26, TimeUnit.SECONDS)
+            shadow.setActiveNetworkInfo(active)
+            invoke(activity, "scheduleRecovery")
+            assertEquals(true, get(activity, "retryPending"))
+            assertEquals(0, (get(activity, "recovery") as RecoveryBudget).attempts)
+        } finally {
+            shadow.setActiveNetworkInfo(active)
+        }
+    }
+
+    @Test
     fun downDownUpCoalescesToOneQueuedTransitionAndLongPressDoesNotSkip() = fixture { activity, fake, library, _ ->
         val hud = get(activity, "hud") as LinearLayout
         hud.visibility = View.GONE
@@ -651,14 +706,14 @@ class PlaybackQueueTest {
     }
 
     @Test
-    fun confirmPausesOpensMenuAndItsReleaseCannotClickResume() = fixture { activity, fake, library, _ ->
+    fun confirmPausesOpensMenuAndItsReleaseCannotClickResume() = fixture { activity, fake, _, _ ->
         press(activity, KeyEvent.KEYCODE_DPAD_CENTER, repeats = 5)
         assertFalse(fake.playing)
         assertEquals(true, get(activity, "panel"))
         val controls = get(activity, "controls") as LinearLayout
         val primary = controls.getChildAt(0) as LinearLayout
         assertEquals(
-            listOf("播放", "选集", "倍速 1×", "清晰度 ${library.maxQuality}P", "弹幕设置", "本集评论", "更多设置"),
+            listOf("播放", "选集", "倍速 1×", "清晰度", "弹幕设置", "本集评论", "更多设置"),
             (0 until primary.childCount).map { (primary.getChildAt(it) as TextView).text.toString() },
         )
         assertTrue(primary.getChildAt(0).hasFocus())
@@ -677,7 +732,7 @@ class PlaybackQueueTest {
         assertEquals(4, primary.childCount)
         assertEquals(3, secondary.childCount)
         val quality = primary.findViewWithTag<TextView>("quality")
-        assertEquals("清晰度 ${library.maxQuality}P", quality.contentDescription)
+        assertEquals("清晰度", quality.contentDescription)
         assertFalse(quality.isFocusableInTouchMode)
         assertTrue(quality.performClick())
         val dialog = org.robolectric.shadows.ShadowDialog.getLatestDialog()

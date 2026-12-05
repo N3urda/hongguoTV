@@ -11,19 +11,22 @@ import android.view.KeyCharacterMap
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
+import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import com.hongguotv.core.ContentRepository
 import com.hongguotv.core.PlaybackDeviceSession
 import com.hongguotv.core.PlaybackRouteTag
+import java.io.IOException
+import java.net.SocketTimeoutException
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import okhttp3.Protocol
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
-import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicInteger
 
 /** Real LF models and CDN media through the production Activity; only preceding failures are synthetic. */
 internal object Issue179PlaybackAcceptance {
-    fun run(test: Instrumentation, fullHdAndTouch: Boolean = false) {
+    fun run(test: Instrumentation, fullHdAndTouch: Boolean = false, stallDuringPlayback: Boolean = false) {
         var activity: MainActivity? = null
         val result = Bundle()
         fun field(name: String) = MainActivity::class.java.getDeclaredField(name).apply { isAccessible = true }
@@ -34,18 +37,30 @@ internal object Issue179PlaybackAcceptance {
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
             activity = current
             val original = field("repository").get(current) as ContentRepository
-            val matches = original.searchAll("持械入宋").items
-            val match = matches.firstOrNull { it.title == "持械入宋" }
-                ?: matches.first { it.title.startsWith("持械入宋") }
+            val query = if (stallDuringPlayback) "全球死考" else "持械入宋"
+            val matches = original.searchAll(query).items
+            val match = matches.firstOrNull { it.title == query } ?: matches.first { it.title.startsWith(query) }
             val detail = original.detail(match.id)
             check(detail.episodes.size >= 3)
             val forceEmpty = AtomicBoolean(false)
             val forcedRequests = AtomicInteger()
             val liveLfRequests = AtomicInteger()
+            val stalledRange = AtomicBoolean(false)
+            val canceledRange = AtomicBoolean(false)
             val transport = original.http.newBuilder().addInterceptor { chain ->
                 val request = chain.request()
                 val model = request.url.encodedPath.contains("video_model")
                 val lf = request.url.host == "api5-normal-lf.fqnovel.com"
+                val rangeStart = request.header("Range")?.substringAfter("bytes=")?.substringBefore('-')?.toLongOrNull()
+                if (stallDuringPlayback && rangeStart != null && rangeStart >= 512 * 1024 &&
+                    stalledRange.compareAndSet(false, true)
+                ) {
+                    val limit = SystemClock.elapsedRealtime() + 55_000
+                    while (!chain.call().isCanceled() && SystemClock.elapsedRealtime() < limit) SystemClock.sleep(50)
+                    if (!chain.call().isCanceled()) throw SocketTimeoutException("Test range was not canceled")
+                    canceledRange.set(true)
+                    throw IOException("Test range was canceled")
+                }
                 if (model && forceEmpty.get() && !lf) {
                     forcedRequests.incrementAndGet()
                     Response.Builder().request(request).protocol(Protocol.HTTP_2).code(200)
@@ -66,9 +81,13 @@ internal object Issue179PlaybackAcceptance {
             test.runOnMainSync {
                 check(!(field("cloudAccount").get(current) as AccountController).signedIn)
                 field("repository").set(current, repository)
+                library.homeAutoplay = false
                 library.autoNext = false
                 library.playbackRoute = PlaybackRouteTag.AUTO
+                library.autoQualityDowngrade = true
+                library.playbackSpeed = 1f
                 if (fullHdAndTouch) library.maxQuality = 1080
+                if (stallDuringPlayback) library.maxQuality = 720
                 field("detail").set(current, detail)
             }
             val play = MainActivity::class.java.getDeclaredMethod("playEpisode", Int::class.javaPrimitiveType,
@@ -108,9 +127,51 @@ internal object Issue179PlaybackAcceptance {
                 report("PASS $evidence")
                 return counters
             }
-            fun start(index: Int): Pair<Int, Int> {
+            fun start(index: Int, minimum: Long = 8000): Pair<Int, Int> {
                 test.runOnMainSync { play.invoke(current, index, 0L, true, false, false, false, false) }
-                return awaitProgress(index, 8000, fullHdAndTouch)
+                return awaitProgress(index, minimum, fullHdAndTouch)
+            }
+            if (stallDuringPlayback) {
+                report("title=${detail.series.title}; mode=real-media-with-one-stalled-range")
+                start(0, minimum = 500)
+                var stalledAt = -1L
+                val deadline = SystemClock.elapsedRealtime() + 75_000
+                var resumeAt = -1L
+                while (SystemClock.elapsedRealtime() < deadline && resumeAt < 0) {
+                    test.runOnMainSync {
+                        val p = player()
+                        if (stalledRange.get() && stalledAt < 0 &&
+                            p?.playbackState == Player.STATE_BUFFERING &&
+                            !field("waitingForFirstFrame").getBoolean(current)
+                        ) stalledAt = p.currentPosition
+                        val trace = field("lastPlaybackDetail").get(current) as? String
+                        if (canceledRange.get() && trace?.contains("stage=media-buffer") == true) {
+                            resumeAt = field("retryPosition").getLong(current)
+                        }
+                    }
+                    if (resumeAt < 0) SystemClock.sleep(100)
+                }
+                check(stalledAt > 0 && resumeAt >= stalledAt && resumeAt - stalledAt < 1500) {
+                    "Invalid buffer recovery: stalledAt=$stalledAt, resumeAt=$resumeAt, canceled=${canceledRange.get()}"
+                }
+                report("PASS stalled range canceled; same episode retry from ${resumeAt}ms (buffering at ${stalledAt}ms)")
+                awaitProgress(0, resumeAt + 20_000)
+                test.runOnMainSync {
+                    library.autoNext = true
+                    val p = checkNotNull(player())
+                    check(p.duration > 12_000)
+                    p.seekTo(p.duration - 6_000)
+                }
+                awaitProgress(1, 5000)
+                test.runOnMainSync {
+                    current.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_UP))
+                    current.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DPAD_UP))
+                }
+                awaitProgress(0, 3000)
+                test.runOnMainSync { current.finish() }
+                result.putString("stream", "PASS real playback after buffer recovery, automatic next and remote previous\n")
+                test.finish(Activity.RESULT_OK, result)
+                return
             }
             if (fullHdAndTouch) {
                 fun swipe(up: Boolean) {

@@ -4,10 +4,12 @@ package com.hongguotv.core
 // 远程视频资源处理：管理播放数据读取与资源关闭。
 
 import java.io.Closeable
+import java.io.EOFException
 import java.io.IOException
 import java.io.InputStream
 import java.io.InterruptedIOException
 import java.net.SocketTimeoutException
+import java.net.ProtocolException
 import java.util.concurrent.TimeUnit
 import okhttp3.Call
 import okhttp3.OkHttpClient
@@ -137,7 +139,8 @@ class RemoteVideo(private val http: OkHttpClient, info: StreamInfo) : Closeable 
     private fun <T> tryBackup(failedUrl: String, failure: IOException, open: (String) -> T): T {
         val retryable = when (failure) {
             is RangeHttpFailure -> failure.retryable
-            is SocketTimeoutException -> true
+            is SocketTimeoutException, is EOFException -> true
+            is ProtocolException -> failure.message?.startsWith("unexpected end of stream") == true
             is InterruptedIOException -> failure.message == "timeout" || failure.message == "deadline reached"
             else -> false
         }
@@ -252,7 +255,7 @@ class RemoteVideo(private val http: OkHttpClient, info: StreamInfo) : Closeable 
         fun read(target: ByteArray, count: Int): Int {
             if (released) throw IOException("播放请求已取消")
             val read = input.read(target, 0, count)
-            if (read < 0) throw java.io.EOFException("视频分段意外结束")
+            if (read < 0) throw EOFException("视频分段意外结束")
             remaining -= read
             return read
         }

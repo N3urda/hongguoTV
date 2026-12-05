@@ -65,6 +65,7 @@ internal fun playbackFailureSummary(problem: Throwable): String {
             "播放请求已取消",
             "播放准备已取消",
             "视频首帧超时",
+            "视频缓冲超时",
             "视频分段范围不匹配",
             "视频资源已变化，请重试",
             "备用视频资源的索引与当前集不一致",
