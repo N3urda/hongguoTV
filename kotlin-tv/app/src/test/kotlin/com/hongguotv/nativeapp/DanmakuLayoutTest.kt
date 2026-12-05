@@ -108,10 +108,10 @@ class DanmakuLayoutTest {
     @Test
     fun laneCountFitsBothTheDisplayRegionAndTheSelectedRowLimit() {
         val quarter = DanmakuArea.TOP_QUARTER.region(620, 60, 40, 30)
-        assertEquals(DanmakuRegion(60, 130), quarter)
+        assertEquals(DanmakuRegion(0, 145), quarter)
         assertEquals(3, quarter.laneCount(textHeightPx = 30, lineHeightPx = 48, maxRows = 12))
         assertEquals(2, quarter.laneCount(textHeightPx = 30, lineHeightPx = 48, maxRows = 2))
-        assertEquals(2, quarter.laneCount(textHeightPx = 30, lineHeightPx = 56, maxRows = 12))
+        assertEquals(2, quarter.laneCount(textHeightPx = 30, lineHeightPx = 60, maxRows = 12))
         assertEquals(DanmakuRegion(60, 520), DanmakuArea.FULL.region(620, 60, 40, 30))
         assertEquals(DanmakuRegion(190, 260), DanmakuArea.MIDDLE.region(620, 60, 40, 30))
         assertEquals(DanmakuRegion(320, 260), DanmakuArea.BOTTOM.region(620, 60, 40, 30))

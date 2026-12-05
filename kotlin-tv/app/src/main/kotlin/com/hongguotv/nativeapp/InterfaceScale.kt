@@ -6,7 +6,7 @@ import android.content.res.Configuration
 import kotlin.math.roundToInt
 
 internal object InterfaceScale {
-    val percentages = listOf(100, 110, 125, 140)
+    val percentages = listOf(100, 110, 125, 140, 150, 175, 200)
 
     private fun preferences(context: Context) = context.getSharedPreferences("interface", Context.MODE_PRIVATE)
 

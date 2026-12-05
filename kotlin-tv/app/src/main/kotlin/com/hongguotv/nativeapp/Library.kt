@@ -284,8 +284,11 @@ class Library(context: Context) {
         persist("searches")
     }
 
-    fun removeHistory(id: String) {
-        state().removeHistory(id)
+    fun removeHistory(id: String) = removeHistory(setOf(id))
+
+    fun removeHistory(ids: Set<String>) {
+        if (ids.isEmpty()) return
+        state().removeHistory(ids)
         persist("progress", "watched")
     }
 

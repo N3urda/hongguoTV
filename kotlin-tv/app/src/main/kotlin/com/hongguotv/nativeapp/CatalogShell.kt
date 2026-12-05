@@ -5,8 +5,10 @@ import android.content.Context
 import android.graphics.Color
 import android.view.KeyEvent
 import android.view.View
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ImageView
+import android.widget.ScrollView
 import android.widget.Space
 import android.widget.TextView
 
@@ -65,7 +67,13 @@ internal class CatalogShell(context: Context, private val phone: (View) -> Unit 
             buttons += button
             rail.addView(button, LayoutParams(-1, dp(if (compact) 28 else 38)).apply { bottomMargin = dp(if (compact) 2 else 6) })
         }
-        addView(rail, LayoutParams(dp(112), -1))
+        val railScroll = ScrollView(context).apply {
+            isFillViewport = true
+            isFocusable = false
+            isVerticalScrollBarEnabled = false
+            addView(rail, FrameLayout.LayoutParams(-1, -2))
+        }
+        addView(railScroll, LayoutParams(dp(112), -1))
         body.setPadding(dp(24), dp(18), dp(24), dp(16))
         addView(body, LayoutParams(0, -1, 1f))
     }
