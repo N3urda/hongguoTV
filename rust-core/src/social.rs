@@ -23,7 +23,7 @@ use crate::{
     registered::{Device, RegisteredSource, now_ms},
     source::{ResponseReadError, read_response_limited, valid_id},
     v5::Signer,
-    web::Series,
+    web::{Series, parse_episode_directory},
 };
 
 #[path = "cloud_library.rs"]
@@ -123,6 +123,38 @@ impl Social {
             related: Mutex::default(),
             comments: Mutex::default(),
         })
+    }
+
+    pub(crate) async fn episode_directory(
+        &self,
+        series: &str,
+        expected: u64,
+    ) -> Result<Vec<String>> {
+        let device = self.registered.identity().await?;
+        let mut values = profile(&device, "71332", "7.1.3.32");
+        add(&mut values, [("book_id", series), ("need_version", "true")]);
+        let mut failure = anyhow!("完整分集接口未返回数据");
+        for origin in [ACCOUNT_ORIGIN, COMMENTS_ORIGIN] {
+            let url = format!("{origin}/reading/bookapi/directory/all_items/v/");
+            let request = self.signed(&url, values.clone(), None, "71332", false)?;
+            match response_json(request, "完整分集").await {
+                Ok(root) => match parse_episode_directory(&root, expected) {
+                    Ok(ids) => return Ok(ids),
+                    Err(error) => failure = error,
+                },
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        ProviderErrorKind::RetryLater
+                            | ProviderErrorKind::HttpStatus(401 | 403 | 429)
+                    ) =>
+                {
+                    return Err(error.into());
+                }
+                Err(error) => failure = error.into(),
+            }
+        }
+        Err(failure).context("完整分集暂不可用，请稍后重试")
     }
 
     pub async fn related(&self, series: &str) -> Result<Vec<RelatedWork>> {
@@ -428,6 +460,20 @@ async fn response(
 ) -> Result<Value, ProviderError> {
     use ProviderErrorKind::*;
     let error = |kind| ProviderError { operation, kind };
+    let root = response_json(request, operation).await?;
+    let code = number(&root["code"]).ok_or_else(|| error(MissingStatus))?;
+    if code != 0 {
+        return Err(error(Rejected(code)));
+    }
+    Ok(root)
+}
+
+async fn response_json(
+    request: RequestBuilder,
+    operation: &'static str,
+) -> Result<Value, ProviderError> {
+    use ProviderErrorKind::*;
+    let error = |kind| ProviderError { operation, kind };
     let reply = request.send().await.map_err(|failure| {
         error(if failure.is_timeout() {
             Timeout
@@ -456,10 +502,6 @@ async fn response(
     let root: Value = serde_json::from_slice(&bytes).map_err(|_| error(InvalidResponse))?;
     if !root.is_object() {
         return Err(error(InvalidResponse));
-    }
-    let code = number(&root["code"]).ok_or_else(|| error(MissingStatus))?;
-    if code != 0 {
-        return Err(error(Rejected(code)));
     }
     Ok(root)
 }

@@ -26,13 +26,16 @@ async fn main() -> Result<()> {
         "剧集或分集编号无效"
     );
 
-    let detail = Site::new()?.detail(&series).await.context("核验剧集")?;
+    let source = Arc::new(RegisteredSource::new()?);
+    let social = Social::new(source.clone())?;
+    let detail = Site::new()?
+        .full_detail(&series, &social)
+        .await
+        .context("核验剧集")?;
     ensure!(
         detail.episodes.iter().any(|entry| entry.id == episode),
         "分集与剧集不匹配"
     );
-    let source = Arc::new(RegisteredSource::new()?);
-    let social = Social::new(source.clone())?;
     let start = Instant::now();
     let model = source.ladder(&episode).await.context("注册源播放模型")?;
     ensure!(model.select(1080, None).is_some(), "播放模型缺少兼容清晰度");

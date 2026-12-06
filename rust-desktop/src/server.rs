@@ -128,12 +128,7 @@ impl App {
     }
 
     async fn detail(&self, site: &Site, id: &str) -> Result<Detail> {
-        let mut detail = site.detail(id).await?;
-        for episode in &mut detail.episodes {
-            episode.full = valid_id(&episode.id);
-            episode.available |= episode.full;
-        }
-        Ok(detail)
+        site.full_detail(id, &self.social).await
     }
 }
 
@@ -1091,10 +1086,9 @@ async fn save_series(
         Some(
             app.account_site()
                 .await
-                .detail(&change.id)
+                .series(&change.id)
                 .await
-                .map_err(ApiError::upstream)?
-                .series,
+                .map_err(ApiError::upstream)?,
         )
     } else {
         None

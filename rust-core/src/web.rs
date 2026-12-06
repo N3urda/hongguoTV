@@ -276,25 +276,43 @@ impl Site {
         parse_episode_comments(&root, series, episode)
     }
 
+    pub async fn series(&self, id: &str) -> Result<Series> {
+        self.detail_page(id).await.map(|(_, series)| series)
+    }
+
     pub async fn detail(&self, id: &str) -> Result<Detail> {
+        let (page, series) = self.detail_page(id).await?;
+        let ids = web_episode_ids(&page["seriesDetail"], 0).context("官网分集列表格式异常")?;
+        Ok(build_detail(&page, series, ids, false))
+    }
+
+    /// Read the complete directory for registered playback, keeping the site's title and artwork.
+    #[cfg(feature = "registered")]
+    pub async fn full_detail(&self, id: &str, social: &crate::social::Social) -> Result<Detail> {
+        let (page, series) = self.detail_page(id).await?;
+        let source = &page["seriesDetail"];
+        let expected = number(&source["episode_cnt"])
+            .max(number(&source["series_episode_info"]["episode_cnt"]))
+            .unwrap_or_default();
+        let ids = match web_episode_ids(source, expected) {
+            Some(ids) => ids,
+            None => social.episode_directory(id, expected).await?,
+        };
+        Ok(build_detail(&page, series, ids, true))
+    }
+
+    async fn detail_page(&self, id: &str) -> Result<(Value, Series)> {
         ensure!(valid_id(id), "剧集编号无效");
         let mut url = self.base.join("detail")?;
         url.query_pairs_mut().append_pair("series_id", id);
-        let root = router_data(&self.text(url).await?)?;
-        let page = &root["loaderData"]["detail_page"];
-        let mut detail = parse_detail(&page["seriesDetail"], id)?;
-        if let Some(rows) = page["recommendations"]
-            .as_array()
-            .or_else(|| page["recommendations"]["recommendList"].as_array())
-        {
-            detail.related = cards(rows)
-                .into_iter()
-                .filter(|row| row.id != id)
-                .take(12)
-                .collect();
-        }
-        detail.reviews = reviews(&page["seriesSocialInfo"]["reviews"]["reviews"], 30);
-        Ok(detail)
+        let mut root = router_data(&self.text(url).await?)?;
+        let page = root["loaderData"]
+            .get_mut("detail_page")
+            .map(std::mem::take)
+            .context("官网未返回剧集详情")?;
+        let series = series_from(&page["seriesDetail"]).context("官网未返回剧集详情")?;
+        ensure!(series.id == id, "剧集详情与请求不匹配");
+        Ok((page, series))
     }
 
     pub async fn rank(&self, board: RankBoard, page: u32) -> Result<RankPage> {
@@ -692,36 +710,69 @@ fn cards(rows: &[Value]) -> Vec<Series> {
         .collect()
 }
 
-fn parse_detail(source: &Value, id: &str) -> Result<Detail> {
-    let series = series_from(source).context("官网未返回剧集详情")?;
-    ensure!(series.id == id, "剧集详情与请求不匹配");
-    let rows = source["vid_list"]
+fn web_episode_ids(source: &Value, expected: u64) -> Option<Vec<String>> {
+    let rows = source["vid_list"].as_array()?;
+    validated_episode_ids(rows.iter(), expected)
+}
+
+#[cfg(feature = "registered")]
+pub(crate) fn parse_episode_directory(root: &Value, expected: u64) -> Result<Vec<String>> {
+    let success = match root.get("code").or_else(|| root.get("Code")) {
+        Some(code) => number(code) == Some(0),
+        None => root["message"]
+            .as_str()
+            .is_some_and(|message| message.eq_ignore_ascii_case("SUCCESS")),
+    };
+    ensure!(success, "完整分集接口暂不可用");
+    let rows = root["data"]["item_data_list"]
         .as_array()
-        .context("官网未返回分集列表")?;
-    ensure!(!rows.is_empty() && rows.len() <= 2000, "分集列表格式异常");
-    // The website marks a prefix of the published episodes as accessible in this web session.
-    let accessible = number(&source["accessible_episode_cnt"]).unwrap_or(0);
-    let mut seen = HashSet::new();
-    let mut episodes = Vec::with_capacity(rows.len());
-    for (index, row) in rows.iter().enumerate() {
-        let id = string(row)
-            .filter(|value| valid_id(value))
-            .context("分集编号格式异常")?;
-        ensure!(seen.insert(id.clone()), "官网分集编号重复");
-        let number = index + 1;
-        episodes.push(Episode {
-            id,
-            number,
-            available: number as u64 <= accessible,
-            full: false,
-        });
+        .context("完整分集数据缺失")?;
+    validated_episode_ids(rows.iter().map(|row| &row["item_id"]), expected)
+        .context("完整分集数据缺失或异常")
+}
+
+fn validated_episode_ids<'a>(
+    rows: impl ExactSizeIterator<Item = &'a Value>,
+    expected: u64,
+) -> Option<Vec<String>> {
+    if rows.len() == 0 || rows.len() > 2000 || (rows.len() as u64) < expected {
+        return None;
     }
-    Ok(Detail {
+    let ids: Vec<_> = rows
+        .map(|row| string(row).filter(|id| valid_id(id)))
+        .collect::<Option<_>>()?;
+    (ids.iter().collect::<HashSet<_>>().len() == ids.len()).then_some(ids)
+}
+
+fn build_detail(page: &Value, series: Series, ids: Vec<String>, full: bool) -> Detail {
+    let accessible = number(&page["seriesDetail"]["accessible_episode_cnt"]).unwrap_or_default();
+    let episodes = ids
+        .into_iter()
+        .enumerate()
+        .map(|(index, id)| Episode {
+            id,
+            number: index + 1,
+            available: full || (index as u64) < accessible,
+            full,
+        })
+        .collect();
+    let related = page["recommendations"]
+        .as_array()
+        .or_else(|| page["recommendations"]["recommendList"].as_array())
+        .map(|rows| {
+            cards(rows)
+                .into_iter()
+                .filter(|row| row.id != series.id)
+                .take(12)
+                .collect()
+        })
+        .unwrap_or_default();
+    Detail {
         series,
         episodes,
-        related: Vec::new(),
-        reviews: Vec::new(),
-    })
+        related,
+        reviews: reviews(&page["seriesSocialInfo"]["reviews"]["reviews"], 30),
+    }
 }
 
 #[cfg(test)]
@@ -767,11 +818,37 @@ mod tests {
             "series_id": "7706512650816982040", "series_name": "测试剧集",
             "accessible_episode_cnt": 1, "vid_list": [7706514645208534041_u64, "02"]
         });
-        let detail = parse_detail(&raw, "7706512650816982040").unwrap();
+        let detail = build_detail(
+            &json!({"seriesDetail": raw}),
+            series_from(&raw).unwrap(),
+            web_episode_ids(&raw, 0).unwrap(),
+            false,
+        );
         assert_eq!(detail.episodes[0].id, "7706514645208534041");
         assert!(detail.episodes[0].available);
         assert!(!detail.episodes[1].available);
-        assert!(parse_detail(&raw, "2").is_err());
+        assert!(!detail.episodes[0].full);
+    }
+
+    #[cfg(feature = "registered")]
+    #[test]
+    fn uses_a_complete_ordered_directory_when_the_site_only_lists_previews() {
+        let preview = json!({"vid_list": ["v1_preview", "v1_second"]});
+        assert!(web_episode_ids(&preview, 4).is_none());
+        assert!(web_episode_ids(&json!({"vid_list": [104, 102]}), 4).is_none());
+        let mut directory = json!({"message": "SUCCESS", "data": {"item_data_list": [
+            {"item_id": 104}, {"item_id": "102"}, {"item_id": "101"}, {"item_id": 103}
+        ]}});
+        assert_eq!(
+            parse_episode_directory(&directory, 4).unwrap(),
+            ["104", "102", "101", "103"]
+        );
+        assert!(parse_episode_directory(&directory, 5).is_err());
+        directory["Code"] = json!(100103);
+        assert!(parse_episode_directory(&directory, 4).is_err());
+        directory["Code"] = json!(0);
+        directory["data"]["item_data_list"][1]["item_id"] = json!(104);
+        assert!(parse_episode_directory(&directory, 4).is_err());
     }
 
     #[test]
