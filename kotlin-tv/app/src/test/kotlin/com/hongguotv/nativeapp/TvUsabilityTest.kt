@@ -34,6 +34,35 @@ class TvUsabilityTest {
         else if (view is TextView) listOf(view) else emptyList()
 
     @Test
+    fun historySelectionSupportsSelectAllClearAndDeletingOnlyCheckedRows() {
+        val controller = Robolectric.buildActivity(android.app.Activity::class.java).setup()
+        val tools = TvTools(controller.get())
+        var submitted: List<Int>? = null
+        try {
+            tools.chooseForDeletion("批量删除本机观看记录", listOf("第一部", "第二部", "第三部"), null) { submitted = it }
+            val dialog = ShadowDialog.getLatestDialog() as android.app.AlertDialog
+            val delete = dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE)
+            val selectAll = dialog.getButton(android.app.AlertDialog.BUTTON_NEUTRAL)
+            assertFalse(delete.isEnabled)
+            selectAll.performClick()
+            assertEquals(3, dialog.listView.checkedItemCount)
+            assertEquals("取消全选", selectAll.text.toString())
+            selectAll.performClick()
+            assertEquals(0, dialog.listView.checkedItemCount)
+            assertFalse(delete.isEnabled)
+            assertNull(submitted)
+            dialog.listView.performItemClick(View(controller.get()), 1, 1L)
+            assertTrue(delete.isEnabled)
+            assertNull(submitted)
+            delete.performClick()
+            assertEquals(listOf(1), submitted)
+        } finally {
+            tools.destroy()
+            controller.destroy()
+        }
+    }
+
+    @Test
     fun portraitTouchEpisodeGridKeepsRemotePathsWithoutTakingTouchFocus() {
         var selected = -1
         val selector = EpisodeSelectorView(

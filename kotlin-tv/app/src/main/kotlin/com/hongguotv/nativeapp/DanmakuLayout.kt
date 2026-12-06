@@ -32,7 +32,11 @@ internal enum class DanmakuArea(val preference: String, val label: String, priva
     BOTTOM("bottom", "底部 1/2", 0.5f);
 
     fun region(viewHeightPx: Int, topInsetPx: Int, bottomInsetPx: Int, textHeightPx: Int): DanmakuRegion {
-        val available = (viewHeightPx - topInsetPx - bottomInsetPx).coerceAtLeast(0)
+        val top = when (this) {
+            TOP_EIGHTH, TOP_QUARTER, TOP_HALF, TOP_THREE_QUARTERS -> 0
+            else -> topInsetPx
+        }
+        val available = (viewHeightPx - top - bottomInsetPx).coerceAtLeast(0)
         val height = (available * fraction).toInt().coerceAtLeast(textHeightPx).coerceAtMost(available)
         val space = available - height
         val offset = when (this) {
@@ -40,7 +44,7 @@ internal enum class DanmakuArea(val preference: String, val label: String, priva
             BOTTOM -> space
             else -> 0
         }
-        return DanmakuRegion(topInsetPx + offset, height)
+        return DanmakuRegion(top + offset, height)
     }
 
     companion object {
