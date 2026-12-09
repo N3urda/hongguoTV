@@ -154,7 +154,7 @@ internal class HomeFeedScreen(
         label(value, 14f).apply {
             id = View.generateViewId()
             isFocusable = true
-            isFocusableInTouchMode = true
+            isFocusableInTouchMode = false
             isClickable = true
             gravity = Gravity.CENTER
             maxLines = 1
@@ -230,7 +230,7 @@ internal class HomeFeedScreen(
 
         val content = LinearLayout(activity).apply { setPadding(0, 0, 0, 0) }
         stage.isFocusable = true
-        stage.isFocusableInTouchMode = true
+        stage.isFocusableInTouchMode = false
         stage.isClickable = true
         stage.contentDescription = "左右换剧，确定暂停或继续，下键进入操作"
         stage.background = TvStyle.shape(activity, Color.BLACK, radius = 7)

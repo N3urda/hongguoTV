@@ -11,7 +11,7 @@ internal class PlaybackIconButton(context: Context, private val action: String) 
     init {
         id = generateViewId()
         isFocusable = true
-        isFocusableInTouchMode = true
+        isFocusableInTouchMode = false
         isClickable = true
         setOnFocusChangeListener { _, _ -> paintFocus() }
         paintFocus()

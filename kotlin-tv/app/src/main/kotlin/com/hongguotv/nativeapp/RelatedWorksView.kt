@@ -52,7 +52,7 @@ internal class RelatedWorksView(
             label("刷新", 15f).apply {
                 id = View.generateViewId()
                 isFocusable = true
-                isFocusableInTouchMode = true
+                isFocusableInTouchMode = false
                 setPadding(dp(14), dp(10), dp(14), dp(10))
                 background = TvStyle.card(context, false)
                 setOnFocusChangeListener { view, focused ->
@@ -110,7 +110,7 @@ internal class RelatedWorksView(
                         id = View.generateViewId()
                         tag = work.series.id
                         isFocusable = true
-                        isFocusableInTouchMode = true
+                        isFocusableInTouchMode = false
                         contentDescription = work.series.title + "，" + work.label
                         setPadding(dp(5), dp(5), dp(5), dp(9))
                         background = TvStyle.card(context, false)

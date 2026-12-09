@@ -311,7 +311,7 @@ class HomeScreen(
                             id = View.generateViewId()
                             tag = key
                             isFocusable = true
-                            isFocusableInTouchMode = true
+                            isFocusableInTouchMode = false
                             setPadding(dp(4), dp(4), dp(4), dp(8))
                             background = shape(false)
                         }
@@ -416,7 +416,7 @@ class HomeScreen(
                     id = View.generateViewId()
                     tag = "home:more"
                     isFocusable = true
-                    isFocusableInTouchMode = true
+                    isFocusableInTouchMode = false
                     setPadding(dp(12), dp(12), dp(12), dp(12))
                     background = shape(false)
                     setOnFocusChangeListener { _, f ->
