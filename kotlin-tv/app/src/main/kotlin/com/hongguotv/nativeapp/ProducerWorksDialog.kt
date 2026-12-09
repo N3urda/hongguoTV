@@ -82,7 +82,7 @@ internal class ProducerWorksDialog(
             val card = LinearLayout(activity).apply {
                 id = View.generateViewId(); tag = series.id
                 orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
-                isFocusable = true; isFocusableInTouchMode = true
+                isFocusable = true; isFocusableInTouchMode = false
                 setPadding(dp(8), dp(6), dp(8), dp(6))
                 background = TvStyle.card(activity, false)
                 contentDescription = series.title

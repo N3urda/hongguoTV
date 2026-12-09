@@ -5,6 +5,10 @@ import java.io.IOException
 import org.json.JSONArray
 import org.json.JSONObject
 
+/** A reading-side directory rejection does not mean that the video itself has been removed. */
+class EpisodeDirectoryUnavailableException :
+    IOException("该剧暂不支持获取完整分集（错误码 101104），请先观看其他剧集。")
+
 /** Keep upstream episode order: sorting or dropping bad IDs would change saved episode indexes. */
 internal object EpisodeDirectory {
     private val numericId = Regex("[0-9]{1,30}")
@@ -30,7 +34,11 @@ internal object EpisodeDirectory {
             root.has("Code") -> root.optInt("Code", -1) == 0
             else -> root.optString("message").equals("SUCCESS", ignoreCase = true)
         }
-        if (!success) throw IOException("完整分集接口暂不可用")
+        if (!success) {
+            val code = if (root.has("code")) root.optInt("code", -1) else root.optInt("Code", -1)
+            if (code == 101104) throw EpisodeDirectoryUnavailableException()
+            throw IOException("完整分集接口暂不可用")
+        }
         val rows = root.optJSONObject("data")?.optJSONArray("item_data_list") ?: JSONArray()
         val ids = (0 until rows.length()).map { rows.optJSONObject(it)?.str("item_id").orEmpty() }
         if (!valid(ids, expectedCount)) throw IOException("完整分集数据缺失或异常")
