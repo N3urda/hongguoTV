@@ -40,7 +40,12 @@ class PhoneConsoleTest {
             response.substringAfter("\r\n\r\n")
         }
     }
-    private fun fixture(http: OkHttpClient? = null, test: (PhoneConsole, TvTools, AtomicInteger) -> Unit) {
+    private fun fixture(
+        http: OkHttpClient? = null,
+        searchRepository: ContentRepository? = null,
+        showSearch: (String, Int, CatalogPage) -> Unit = { _, _, _ -> },
+        test: (PhoneConsole, TvTools, AtomicInteger) -> Unit,
+    ) {
         val activity = Robolectric.buildActivity(Activity::class.java).setup()
         val tools = TvTools(activity.get())
         val library = Library(activity.get())
@@ -49,7 +54,8 @@ class PhoneConsoleTest {
         val catalog = PhoneControlCatalog(library, account) { _, _ -> }
         val console = PhoneConsole(activity.get(), tools, catalog,
             { count.incrementAndGet(); JSONObject().put("scope", 0) },
-            addressProvider = { "127.0.0.1" }, httpProvider = { http ?: ContentRepository().http }, showSearch = { _, _, _ -> })
+            addressProvider = { "127.0.0.1" }, httpProvider = { http ?: ContentRepository().http },
+            searchRepository = searchRepository, showSearch = showSearch)
         try { test(console, tools, count) }
         finally { console.stop(); tools.destroy(); library.close(); account.destroy(); activity.pause().stop().destroy() }
     }
@@ -168,6 +174,80 @@ class PhoneConsoleTest {
                 assertEquals(1, requests.count { it.endsWith("send_code/") })
                 assertFalse(request("""{"action":"loginPoll"}""", 400).optBoolean("submitted"))
             } finally { client.shutdownNow() }
+        }
+    }
+
+    @Test fun phoneSearchAndTvPaginationShareTheRegisteredSearchSession() {
+        val requests = mutableListOf<Request>()
+        val http = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            requests += request
+            val web = request.url.host == "hongguoduanju.com"
+            val tab = request.url.queryParameter("tab_type")
+            val offset = request.url.queryParameter("offset")
+            val body = if (web) "denied" else
+                """{"code":0,"search_tabs":[{"tab_type":$tab,"has_more":true,"search_id":"session-$tab","passback":"cursor-$tab-$offset","next_offset":${offset!!.toInt() + 20},"data":[{"video_data":[{"series_id":"$tab$offset","title":"测试剧$offset"}]}]}]}"""
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(if (web) 444 else 200)
+                .message("test").body(body.toResponseBody()).build()
+        }.build()
+        val repository = ContentRepository(http, playbackSession = PlaybackDeviceSession {
+            DeviceRegister.Registered("333", "444")
+        })
+        var synced: CatalogPage? = null
+        fixture(searchRepository = repository, showSearch = { _, _, result -> synced = result }) { console, _, _ ->
+            val client = Executors.newSingleThreadExecutor()
+            try {
+                console.resume(); console.show(null); waitFor { server(console) != null }
+                val first = client.submit<String> {
+                    call(server(console)!!, """{"action":"search","query":"测试","page":1,"sync":true}""")
+                }
+                waitFor { first.isDone }
+                assertEquals(2, JSONObject(first.get()).getJSONArray("items").length())
+                assertEquals(2, synced!!.items.size)
+                // Closing the phone connection must leave the TV's search session usable.
+                console.disconnect()
+                val second = repository.searchAll("测试", 2)
+                assertEquals(setOf("1920", "1120"), second.items.map { it.id }.toSet())
+                assertEquals(1, requests.count { it.url.host == "hongguoduanju.com" })
+                for (request in requests.takeLast(2)) {
+                    val tab = request.url.queryParameter("tab_type")
+                    assertEquals("session-$tab", request.url.queryParameter("search_id"))
+                    assertEquals("cursor-$tab-0", request.url.queryParameter("passback"))
+                }
+            } finally { client.shutdownNow() }
+        }
+    }
+
+    @Test fun disconnectCancelsOnlyPhoneSearchAndDoesNotPublishLateResults() {
+        val entered = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        val searches = AtomicInteger()
+        val shown = AtomicInteger()
+        val http = OkHttpClient.Builder().addInterceptor { chain ->
+            if (searches.incrementAndGet() == 1) {
+                entered.countDown()
+                check(release.await(5, TimeUnit.SECONDS))
+            }
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200)
+                .message("OK").body("""{"pageNum":1,"hasMore":false,"searchList":[{"series_id":"123","series_name":"测试"}]}""".toResponseBody()).build()
+        }.build()
+        val repository = ContentRepository(http)
+        fixture(searchRepository = repository, showSearch = { _, _, _ -> shown.incrementAndGet() }) { console, _, _ ->
+            val client = Executors.newSingleThreadExecutor()
+            try {
+                console.resume(); console.show(null); waitFor { server(console) != null }
+                val pending = client.submit<String> {
+                    call(server(console)!!, """{"action":"search","query":"测试","sync":true}""")
+                }
+                waitFor { entered.count == 0L }
+                console.disconnect()
+                release.countDown()
+                waitFor { pending.isDone }
+                assertTrue(runCatching { pending.get() }.isFailure)
+                assertEquals(0, shown.get())
+                assertEquals("123", repository.searchAll("测试").items.single().id)
+                assertEquals(2, searches.get())
+            } finally { release.countDown(); client.shutdownNow() }
         }
     }
 

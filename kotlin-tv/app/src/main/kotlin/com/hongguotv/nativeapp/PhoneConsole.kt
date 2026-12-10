@@ -28,6 +28,7 @@ internal class PhoneConsole(
         LanInputAddresses.find(activity.getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as ConnectivityManager).firstOrNull()?.address
     },
     private val httpProvider: () -> OkHttpClient = { ContentRepository().http },
+    private val searchRepository: ContentRepository? = null,
     private val showSearch: (String, Int, CatalogPage) -> Unit,
 ) {
     private val main = Handler(Looper.getMainLooper())
@@ -40,6 +41,7 @@ internal class PhoneConsole(
 
     private class Session(val http: OkHttpClient, val repository: ContentRepository, val active: AtomicBoolean, val covers: PhoneCoverLoader) {
         val browsing = AtomicBoolean(false)
+        val searchScope = RequestScope()
         val readingCover = AtomicBoolean(false)
         val suggesting = AtomicBoolean(false)
         val authenticating = AtomicBoolean(false)
@@ -58,6 +60,7 @@ internal class PhoneConsole(
         lateinit var server: PhoneControlServer
         fun close() {
             active.set(false)
+            searchScope.cancel()
             login?.cancel()
             login = null
             if (::server.isInitialized) server.close()
@@ -212,7 +215,11 @@ internal class PhoneConsole(
                 val query = body.getString("query").trim()
                 val page = body.optInt("page", 1)
                 require(query.length in 1..80 && query.none { it.isISOControl() } && page in 1..100)
-                val result = current.repository.searchAll(query, page)
+                // Synced TV results must continue with the same upstream search cursors.
+                // Cancelling a phone session must not cancel the TV's own work on this repository.
+                val result = current.searchScope.run {
+                    (searchRepository ?: current.repository).searchAll(query, page)
+                }
                 return onMain(current) {
                     check(scope == control(JSONObject().put("action", "status")).getInt("scope"))
                     if (body.optBoolean("sync")) showSearch(query, page, result)
