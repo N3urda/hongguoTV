@@ -15,7 +15,7 @@ internal class PlaybackIconButton(
     init {
         id = generateViewId()
         isFocusable = true
-        isFocusableInTouchMode = !touch
+        isFocusableInTouchMode = false
         isClickable = true
         if (!touch) {
             setOnFocusChangeListener { _, _ -> paintFocus() }

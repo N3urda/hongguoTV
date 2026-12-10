@@ -44,8 +44,8 @@ android {
         buildConfigField("boolean", "FORCE_TV_CONTROLS", "false")
         buildConfigField("boolean", "FORCE_PHONE_UI", "false")
         targetSdk = 36
-        versionCode = System.getenv("HONGGUOTV_VERSION_CODE")?.toInt() ?: 54
-        versionName = System.getenv("HONGGUOTV_VERSION_NAME") ?: "0.16.33"
+        versionCode = System.getenv("HONGGUOTV_VERSION_CODE")?.toInt() ?: 56
+        versionName = System.getenv("HONGGUOTV_VERSION_NAME") ?: "0.16.35"
     }
     // Publish explicit ARM installer choices plus a universal updater fallback.
     splits {

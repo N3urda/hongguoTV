@@ -1295,7 +1295,7 @@ class ContentRepositoryTest {
                                     .put(
                                         JSONObject()
                                             .put("series_id", id)
-                                            .put("title", "测试剧集")
+                                            .put("title", "修仙测试剧集")
                                             .put("episode_cnt", 8)
                                     ),
                             )
@@ -1309,7 +1309,7 @@ class ContentRepositoryTest {
             requests++
             assertNotNull(request.header("x-gorgon"))
             assertEquals(
-                VendorConstants.device["device_id"],
+                "333",
                 request.url.queryParameter("device_id"),
             )
             assertEquals("19", request.url.queryParameter("tab_type"))
