@@ -159,7 +159,10 @@ pub(crate) fn ladon_for(ts: u64, salt: &[u8], license: &str) -> String {
         right = queue.pop_front().unwrap();
     }
     let mut out = salt.to_vec();
-    for block in pad(format!("{ts}-{license}-8662").into_bytes()).chunks_exact(16) {
+    for block in pad(format!("{ts}-{license}-8662").into_bytes())
+        .as_chunks::<16>()
+        .0
+    {
         let (mut a, mut b) = (word(block, 0), word(block, 8));
         for k in keys {
             b = k ^ a.wrapping_add(b.rotate_right(8));
@@ -218,7 +221,7 @@ fn argus(query: &str, body: Option<&[u8]>, device: &str, ts: u64, nonce: &[u8; 1
             ^ 3;
     }
     let mut encrypted = Vec::new();
-    for block in pad(p.0).chunks_exact(16) {
+    for block in pad(p.0).as_chunks::<16>().0 {
         let (mut a, mut b) = (word(block, 0), word(block, 8));
         for k in keys {
             let next = a ^ (b.rotate_left(1) & b.rotate_left(8)) ^ b.rotate_left(2) ^ k;

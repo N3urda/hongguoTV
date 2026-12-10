@@ -238,7 +238,9 @@ pub extern "system" fn Java_com_hongguotv_core_RustPlaybackCore_nativeSelect(
         return -1;
     }
     let renditions: Vec<_> = values
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|entry| Rendition {
             quality: entry[0],
             avc: entry[1] & 1 != 0,
