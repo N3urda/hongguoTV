@@ -4413,7 +4413,7 @@ class MainActivity : Activity() {
             }
             val track = currentTrack
             val rendition = currentRendition
-            val failureScope = detail?.episodes?.getOrNull(episodeIndex)?.let(::decoderScope)
+            val failureScope = id?.let(::decoderScope)
             when {
                 track != null ->
                     CodecCapabilities.learnFailure(track.fourcc, track.width, track.height, failureScope)
@@ -4425,13 +4425,15 @@ class MainActivity : Activity() {
                         failureScope,
                     )
             }
-            if (library.autoQualityDowngrade && shouldAutoDowngrade(autoDowngrades, 2, currentTiers, attemptedQuality)) {
+            if (id != null && relaySessionId == null && autoDowngrades < 2 &&
+                qualityRecovery.reduceAfterDecoderFailure(id, attemptedQuality, track)
+            ) {
                 autoDowngrades++
                 android.util.Log.w(
                     "HongguoTV",
                     "Auto downgrading after decoder failure (attempt $autoDowngrades, was ${attemptedQuality}P)",
                 )
-                playEpisode(episodeIndex, retryPosition, retryAutoplay, autoDowngrade = true)
+                playEpisode(episodeIndex, retryPosition, retryAutoplay, autoDowngrade = true, recreateView = true)
                 return
             }
         }

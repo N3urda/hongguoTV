@@ -54,6 +54,19 @@ class PlaybackQualityRecoveryTest {
         recovery.clear()
         assertTrue(recovery.accepts("101", original))
     }
+
+    @Test fun decoderFailureCanRequestALowerTierEvenWhenTheInitialLadderHasNone() {
+        val recovery = PlaybackQualityRecovery()
+        val failed = VideoTracks.Track("hvc1", 1280, 720)
+        assertTrue(recovery.reduceAfterDecoderFailure("101", 1080, failed))
+        assertEquals(719, recovery.maximum("101", 1080))
+        assertFalse(recovery.accepts("101", failed))
+        assertTrue(recovery.accepts("101", VideoTracks.Track("hvc1", 1024, 576)))
+        assertFalse(recovery.reduceAfterDecoderFailure("101", 720, failed))
+        assertFalse(recovery.reduceAfterDecoderFailure("101", 0, null))
+        assertEquals(1080, recovery.maximum("102", 1080))
+    }
+
     @Test fun disablingAutomaticQualityIgnoresPriorLimitsAndStopsFurtherReductions() {
         var enabled = true
         val recovery = PlaybackQualityRecovery { enabled }
@@ -63,6 +76,7 @@ class PlaybackQualityRecoveryTest {
         assertFalse(recovery.limited("101"))
         assertTrue(recovery.accepts("101", VideoTracks.Track("hvc1", 1080, 1920)))
         assertFalse(recovery.reduce("101", 1080, null, tiers) { true })
+        assertFalse(recovery.reduceAfterDecoderFailure("101", 720, null))
         recovery.clear()
         enabled = true
         assertEquals(1080, recovery.maximum("101", 1080))
