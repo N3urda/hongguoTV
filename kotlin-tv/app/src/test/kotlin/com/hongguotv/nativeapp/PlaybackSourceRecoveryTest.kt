@@ -121,7 +121,7 @@ class PlaybackSourceRecoveryTest {
     fun refusesAnAboveLimitTierEvenWhenItIsTheOnlyAvailableSource() {
         val fixture = Fixture()
         assertThrows(NoPlayableQualityException::class.java) { fixture.open(quality = 480) }
-        assertEquals(listOf("primary"), fixture.requests)
+        assertEquals(listOf("primary", "backup"), fixture.requests)
     }
 
     @Test

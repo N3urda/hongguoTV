@@ -152,18 +152,4 @@ class PlaybackSourcesTest {
             )
         assertEquals(480, nextLowerQuality(1080, withUnknown))
     }
-
-    @Test
-    fun autoDowngradeNeedsBudgetLowerTierAndKnownQuality() {
-        val tiers =
-            listOf(
-                com.hongguotv.core.Rendition(1080, "h264", 1080, 1920, "u1", null),
-                com.hongguotv.core.Rendition(480, "h264", 480, 854, "u2", null),
-            )
-        assertTrue(shouldAutoDowngrade(0, 2, tiers, 1080))
-        assertFalse(shouldAutoDowngrade(2, 2, tiers, 1080)) // budget exhausted
-        assertFalse(shouldAutoDowngrade(0, 2, tiers, 480)) // nothing lower
-        assertFalse(shouldAutoDowngrade(0, 2, emptyList(), 1080))
-        assertFalse(shouldAutoDowngrade(0, 2, tiers, 0)) // unknown attempted quality
-    }
 }

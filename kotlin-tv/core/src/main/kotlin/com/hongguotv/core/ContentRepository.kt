@@ -1055,6 +1055,18 @@ constructor(
                 }
         } catch (primary: IOException) {
             RequestScope.ensureActive()
+            if (!speculative && primary is PlaybackSourceException &&
+                primary.reason == PlaybackSourceException.Reason.NO_PLAYABLE_SOURCE
+            ) {
+                val compatible = try {
+                    decoderFallbackLadder(id, acceptable)
+                } catch (alternate: IOException) {
+                    RequestScope.ensureActive()
+                    primary.addSuppressed(alternate)
+                    null
+                }
+                return compatible?.takeIf { it.renditions.isNotEmpty() } ?: throw primary
+            }
             val empty = primary as? EmptyPlaybackResponseException
             if (empty != null) profile.recordEmptyPrimaryModel(clock())
             else if (modelTimedOut(primary)) {
@@ -1115,10 +1127,13 @@ constructor(
                 primary.addSuppressed(PlaybackDiagnosticException("video-tab-no-model ${trace.summary()}"))
                 throw primary
             }
-            val rows = PlaybackModels.renditions(model)
-            if (rows.isNotEmpty()) return MobilePlayback.compatibleLadder(model, transport, rows, acceptable)
+            try {
+                return MobilePlayback.compatibleLadder(model, transport, PlaybackModels.renditions(model), acceptable)
+            } catch (failure: PlaybackSourceException) {
+                if (failure.reason != PlaybackSourceException.Reason.NO_PLAYABLE_SOURCE) throw failure
+            }
 
-            // The tab model can contain only bytevc2. The mobile model on the same host can supply HEVC.
+            // If the tab model and codec negotiation supply no native source, try the mobile model on that host.
             try {
                 MobilePlayback.ladder(
                     id, profile.values, http, MobilePlayback.signer, clock(), host = tabHost, acceptable = acceptable,
@@ -1135,6 +1150,29 @@ constructor(
             }
         }
     }
+
+    /** Fetches the tab model's alternative codecs after the primary ladder fails decoder checks. */
+    fun decoderFallbackLadder(id: String, acceptable: (Rendition) -> Boolean): StreamLadder? =
+        RequestScope.withDeadline(System.nanoTime() + TimeUnit.SECONDS.toNanos(3)) {
+            val profile = playbackSession.existing() ?: return@withDeadline null
+            val transport = http.newBuilder().cookieJar(CookieJar.NO_COOKIES).build()
+            val host = PlaybackRoutePreference.host() ?: PlayRetryPlan.host(0)
+            val model = tabVideoModel(id, profile, transport = transport, strict = true, mobileV5 = true, host = host)
+                ?.optJSONObject("video_model") ?: return@withDeadline null
+            val direct = PlaybackModels.renditions(model)
+            // The lower tab tiers can be ByteVC2 while its own codec endpoint offers standard HEVC.
+            // Negotiate even when a direct tier looks usable from metadata alone.
+            val compatible = if (PlaybackModels.fallback(model) == null) emptyList() else {
+                try {
+                    MobilePlayback.compatibleLadder(model, transport, acceptable = acceptable).renditions
+                } catch (failure: IOException) {
+                    RequestScope.ensureActive()
+                    if (direct.none(acceptable)) throw failure
+                    emptyList()
+                }
+            }
+            StreamLadder((compatible + direct).distinctBy { it.url })
+        }
 
     private fun addPreferredQuality(
         ladder: StreamLadder,

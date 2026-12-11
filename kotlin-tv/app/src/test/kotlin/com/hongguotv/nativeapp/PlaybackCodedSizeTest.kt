@@ -53,6 +53,61 @@ class PlaybackCodedSizeTest {
         assertEquals(listOf("/high", "/low"), requestedMedia)
     }
 
+    @Test fun rejectedPrimaryCanUseTheTabModelsCompatibleCodecLadder() {
+        val paths = mutableListOf<String>()
+        val http = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            val path = request.url.encodedPath
+            paths += path
+            val response = Response.Builder().request(request).protocol(Protocol.HTTP_1_1).message("fixture")
+            val model = when (path) {
+                "/novel/player/video_model/v1/" -> """
+                    {"data":{"video_model":{"video_list":[
+                        {"vwidth":1280,"vheight":720,"codec_type":"bytevc1","main_url":"https://cdn.example.test/primary"}
+                    ]}}}
+                """.trimIndent()
+                "/reading/bookapi/video_tab/multi_video_model/v1/" -> """
+                    {"code":0,"data":{"video_model_data":{"101":{"video_model":{
+                        "fallback_api":"https://cdn.example.test/compatible",
+                        "video_list":[
+                            {"vwidth":1920,"vheight":1080,"codec_type":"bytevc1","main_url":"https://cdn.example.test/high"},
+                            {"vwidth":854,"vheight":480,"codec_type":"bytevc2","main_url":"https://cdn.example.test/vvc"}
+                        ]
+                    }}}}}
+                """.trimIndent()
+                "/compatible" -> """
+                    {"video_info":{"data":{"video_list":[
+                        {"vwidth":854,"vheight":480,"codec_type":"h265","main_url":"https://cdn.example.test/low"}
+                    ]}}}
+                """.trimIndent()
+                else -> null
+            }
+            if (model != null) response.code(200).body(model.toResponseBody()).build() else {
+                val bytes = when (path) {
+                    "/primary" -> video(1280, 720)
+                    "/low" -> video(854, 480)
+                    else -> error("Unexpected source $path")
+                }
+                response.code(206).header("Content-Range", "bytes 0-${bytes.lastIndex}/${bytes.size}")
+                    .body(bytes.toResponseBody()).build()
+            }
+        }.build()
+        val repo = ContentRepository(http, playbackSession = testPlaybackDeviceSession())
+        val cache = PlaybackSourceCache()
+        val acceptsTrack: (VideoTracks.Track?) -> Boolean = { it?.height == 480 }
+        assertThrows(NoPlayableQualityException::class.java) {
+            openStream(http, repo, "101", 720, { true }, cache, allowQualityFallback = false, supportsTrack = acceptsTrack)
+        }
+        assertEquals(listOf("/novel/player/video_model/v1/", "/primary"), paths)
+        paths.clear()
+        checkNotNull(openStream(http, repo, "101", 720, { true }, cache, supportsTrack = acceptsTrack)).use {
+            assertEquals(480, it.rendition?.quality)
+            assertEquals(VideoTracks.Track("hvc1", 854, 480), it.track)
+        }
+        assertEquals(listOf("/novel/player/video_model/v1/", "/primary",
+            "/reading/bookapi/video_tab/multi_video_model/v1/", "/compatible", "/low"), paths)
+    }
+
     @Test fun cachedAboveLimitRenditionCannotBypassTheQualitySetting() {
         val cache = PlaybackSourceCache { 0L }
         cache.remember("101", com.hongguotv.core.Rendition(1080, "h265", 1080, 1920, "https://cdn.example.test/video", null), 720)
@@ -107,17 +162,20 @@ class PlaybackCodedSizeTest {
     }
     private fun qualityFixture(
         highWidth: Int = 1080,
+        optionalFullHd: Boolean = false,
         run: (OkHttpClient, ContentRepository, MutableList<String>) -> Unit,
     ) {
         val requests = mutableListOf<String>()
         val http = OkHttpClient.Builder().addInterceptor { chain ->
             val request = chain.request()
             val response = Response.Builder().request(request).protocol(Protocol.HTTP_1_1).message("fixture")
+            val high = """{"main_url":"https://cdn.example.test/high","video_meta":{"definition":"1080p","codec_type":"h265","vwidth":1080,"vheight":1920}}"""
+            val low = """{"main_url":"https://cdn.example.test/low","video_meta":{"definition":"540p","codec_type":"h265","vwidth":540,"vheight":960}}"""
             if (request.url.encodedPath == "/novel/player/video_model/v1/") {
-                response.code(200).body("""{"data":{"101":{"video_model":{"video_list":[
-                  {"main_url":"https://cdn.example.test/high","video_meta":{"definition":"1080p","codec_type":"h265","vwidth":1080,"vheight":1920}},
-                  {"main_url":"https://cdn.example.test/low","video_meta":{"definition":"540p","codec_type":"h265","vwidth":540,"vheight":960}}
-                ]}}}}""".toResponseBody()).build()
+                val variants = if (optionalFullHd) low else "$high,$low"
+                response.code(200).body("""{"data":{"101":{"video_model":{"video_list":[$variants]}}}}""".toResponseBody()).build()
+            } else if (optionalFullHd && request.url.encodedPath == "/reading/bookapi/video_tab/multi_video_model/v1/") {
+                response.code(200).body("""{"code":0,"data":{"video_model_data":{"101":{"video_model":{"video_list":[$high]}}}}}""".toResponseBody()).build()
             } else {
                 requests += request.url.encodedPath
                 val bytes = if (request.url.encodedPath == "/high") video(highWidth, 1920) else video(540, 960)
@@ -147,6 +205,25 @@ class PlaybackCodedSizeTest {
         }).use { assertEquals(540, it.rendition?.quality) }
         assertEquals(listOf("/high", "/high", "/low"), requests)
     }
+
+    @Test fun disabledFallbackIgnoresAnOptional1080LabelOnALowerResolutionVideo() =
+        qualityFixture(highWidth = 720, optionalFullHd = true) { http, repo, requests ->
+            checkNotNull(openStream(http, repo, "101", 1080, { true }, PlaybackSourceCache(),
+                allowQualityFallback = false, preferFullHd = true) { true }).use {
+                assertEquals(540, it.rendition?.quality)
+                assertEquals(540, it.track?.width)
+            }
+            assertEquals(listOf("/high", "/low"), requests)
+        }
+
+    @Test fun disabledFallbackKeepsARealOptional1080TierWhenItsDecoderIsRejected() =
+        qualityFixture(optionalFullHd = true) { http, repo, requests ->
+            assertThrows(NoPlayableQualityException::class.java) {
+                openStream(http, repo, "101", 1080, { true }, PlaybackSourceCache(),
+                    allowQualityFallback = false, preferFullHd = true) { it?.width == 540 }
+            }
+            assertEquals(listOf("/high"), requests)
+        }
 
     @Test fun disabledFallbackDoesNotChooseLowerTierBeforeCapabilityFiltering() = qualityFixture { http, repo, requests ->
         assertThrows(NoPlayableQualityException::class.java) {

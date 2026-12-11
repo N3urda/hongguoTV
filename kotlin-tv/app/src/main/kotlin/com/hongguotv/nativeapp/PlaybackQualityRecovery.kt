@@ -20,6 +20,17 @@ internal class PlaybackQualityRecovery(private val enabled: () -> Boolean = { tr
             minOf(track.width, track.height) <= limit
     }
 
+    @Synchronized fun reduceAfterDecoderFailure(id: String, quality: Int, track: VideoTracks.Track?): Boolean {
+        if (!enabled()) return false
+        val codedSize = track?.let { minOf(it.width, it.height).takeIf { size -> size > 0 } }
+        val failedQuality = listOfNotNull(quality.takeIf { it > 0 }, codedSize).minOrNull() ?: return false
+        // A manifest label may overstate the resolution. Reopen below the failed coded size.
+        val ceiling = minOf(failedQuality - 1, limits[id] ?: Int.MAX_VALUE)
+        if (ceiling <= 0 || ceiling == limits[id]) return false
+        rememberLimit(id, ceiling)
+        return true
+    }
+
     @Synchronized fun reduce(
         id: String,
         currentQuality: Int,
@@ -39,9 +50,13 @@ internal class PlaybackQualityRecovery(private val enabled: () -> Boolean = { tr
             it.quality in 1..ceiling &&
                 (width == null || height == null || minOf(width, height) <= ceiling) && supports(it)
         }.maxByOrNull { it.quality } ?: return false
-        limits.remove(id)
-        limits[id] = lower.quality
-        while (limits.size > 16) limits.remove(limits.keys.first())
+        rememberLimit(id, lower.quality)
         return true
+    }
+
+    private fun rememberLimit(id: String, maximum: Int) {
+        limits.remove(id)
+        limits[id] = maximum
+        while (limits.size > 16) limits.remove(limits.keys.first())
     }
 }
