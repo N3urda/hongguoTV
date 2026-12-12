@@ -9,6 +9,17 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PhoneSearchServerTest {
+    @Test fun repeatSearchAcceptsTwoQueriesOnTheSamePage() {
+        val received = java.util.concurrent.LinkedBlockingQueue<String>()
+        PhoneSearchServer("127.0.0.1", { value, _ -> received.add(value!!) }, repeatSearch = true).use { server ->
+            for (value in listOf("first","second")) {
+                val result = request(server,"POST",URI(server.url).path+"/submit","query=$value")
+                assertTrue(result.startsWith("HTTP/1.1 200"))
+                assertEquals(value,received.poll(2,TimeUnit.SECONDS))
+            }
+        }
+    }
+
     private fun request(
         server: PhoneSearchServer,
         method: String = "GET",

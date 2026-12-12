@@ -36,3 +36,5 @@ keystore.properties
 .externalNativeBuild/
 /ios/Pods/
 /ios/build/
+
+/work/tv/

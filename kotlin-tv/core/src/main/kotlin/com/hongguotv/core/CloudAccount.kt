@@ -170,6 +170,17 @@ class CloudAccountClient(private val http: OkHttpClient) {
         }
     }
 
+    fun tvRequest(auth: AccountCredentials?, path: String, params: Map<String,String> = emptyMap(),
+                  body: JSONObject? = null): JSONObject {
+        require(path in setOf("/reading/user/subscribe/list/v1/", "/reading/user/subscribe/delete/v",
+            "/reading/bookapi/bookmall/cell/change/v1/", "/novel/commentapi/comment/add/v1/",
+            "/novel/commentapi/comment/do_action/v1/", "/novel/commentapi/comment/del/v1/",
+            "/novel/commentapi/reply/add/v1/") || path.matches(Regex("/novel/commentapi/reply/list/[0-9]{1,30}/v1/")))
+        val device = VendorConstants.device
+        val credentials = auth ?: AccountCredentials("",device.getValue("device_id"),device.getValue("iid"))
+        return json(credentials,path,params,body?.toString()?.toByteArray()).optJSONObject("data") ?: JSONObject()
+    }
+
     fun profile(credentials: AccountCredentials): CloudProfile {
         val data =
             json(credentials, "/reading/user/info/v1/").optJSONObject("data")
@@ -308,14 +319,14 @@ class CloudAccountClient(private val http: OkHttpClient) {
      * SearchUncoverSubscribeRequest fields come from the official RPC model. code=0 only
      * acknowledges the write; account-list confirmation is a separate operation.
      */
-    fun reserve(credentials: AccountCredentials, work: RelatedWork) {
+    fun reserve(credentials: AccountCredentials, work: RelatedWork, enabled: Boolean = true) {
         require(work.upcoming && work.series.id.matches(Regex("[0-9]{1,19}")))
         val id = work.series.id.toLongOrNull() ?: throw IllegalArgumentException("预约编号无效")
         val body =
             JSONObject()
                 .put("item_id", id)
                 .put("item_type", 3)
-                .put("op_type", 1)
+                .put("op_type", if (enabled) 1 else 2)
                 .put("subscribe_source", 0)
                 .toString()
                 .toByteArray()
