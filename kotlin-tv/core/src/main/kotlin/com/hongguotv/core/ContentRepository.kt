@@ -86,7 +86,7 @@ data class Series(
     }
 }
 
-data class Detail(val series: Series, val episodes: List<String>)
+data class Detail(val series: Series, val episodes: List<String>, val extra: JSONObject? = null)
 
 data class RankPosition(val rank: Int?, val heat: String, val metrics: String = "")
 
@@ -836,20 +836,50 @@ constructor(
         throw IOException("相关作品暂时无法加载，请重试", failure)
     }
 
+    fun actorWorks(id: String): List<Series> {
+        require(id.matches(Regex("[0-9]{1,30}")))
+        val works = router("$site/character/$id").getJSONObject("character_(id)/page").getJSONArray("videoList")
+        return (0 until works.length()).map { card(works.getJSONObject(it)) }.filter { it.id.isNotBlank() }
+    }
+
     fun detail(id: String): Detail = warmDetails.take(id) ?: fetchDetail(id)
 
     private fun fetchDetail(id: String): Detail {
         require(id.matches(Regex("[0-9]{1,30}")))
-        val o =
-            router("$site/detail?series_id=$id")
-                .optJSONObject("detail_page")
-                ?.optJSONObject("seriesDetail") ?: throw IOException("剧集详情暂不可用")
+        val page = router("$site/detail?series_id=$id").optJSONObject("detail_page")
+        val o = page?.optJSONObject("seriesDetail") ?: throw IOException("剧集详情暂不可用")
         // Since 2026-11-27 the website can expose only three obfuscated preview IDs.
         // Keep its metadata, but obtain the complete ordered directory from the App API.
         val episodes = EpisodeDirectory.fromWeb(o)
             ?: directoryEpisodes(id, EpisodeDirectory.expectedCount(o))
         RequestScope.ensureActive()
-        return Detail(card(o).copy(id = id), episodes)
+        val extra = JSONObject()
+        val social = page.optJSONObject("seriesSocialInfo")
+        val rating = social?.optDouble("rating",0.0)?.takeIf { it > 0 } ?: o.optDouble("score",o.optDouble("rating",0.0))
+        social?.optJSONObject("reviews")?.optJSONArray("reviews")?.let { rows ->
+            val reviews = JSONArray()
+            for (i in 0 until minOf(rows.length(),30)) {
+                val row = rows.optJSONObject(i) ?: continue
+                val content = row.str("content").ifBlank { row.str("text") }
+                if (content.isNotBlank()) reviews.put(JSONObject().put("text",content)
+                    .put("name",row.optJSONObject("user")?.str("name") ?: row.str("user_name")))
+            }
+            extra.put("reviews",reviews)
+        }
+        if (rating > 0) extra.put("score",rating)
+        val actors = o.optJSONArray("actor_list") ?: o.optJSONArray("actors")
+        if (actors != null) {
+            val cast = JSONArray()
+            for (i in 0 until actors.length()) {
+                val actor = actors.optJSONObject(i) ?: continue
+                val actorId = actor.str("actor_id").ifBlank { actor.str("id") }
+                val name = actor.str("name").ifBlank { actor.str("actor_name") }
+                if (actorId.isNotBlank() && name.isNotBlank())
+                    cast.put(JSONObject().put("id",actorId).put("name",name))
+            }
+            extra.put("actors",cast)
+        }
+        return Detail(card(o).copy(id = id), episodes,extra)
     }
 
     private fun directoryEpisodes(id: String, expectedCount: Int): List<String> =
