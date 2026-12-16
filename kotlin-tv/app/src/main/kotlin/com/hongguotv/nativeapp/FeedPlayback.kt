@@ -220,7 +220,7 @@ internal class PublicFeedBackend(
         startupCache?.saveCursor(cacheIdentity, category?.route ?: "recommend", cursor.snapshot())
     }
 
-    override fun detail(series: Series) = timed("detail") { repository.detail(series.id) }
+    override fun detail(series: Series) = timed("detail") { repository.detail(series) }
 
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     private fun open(id: String, speculative: Boolean = false): OpenedStream {

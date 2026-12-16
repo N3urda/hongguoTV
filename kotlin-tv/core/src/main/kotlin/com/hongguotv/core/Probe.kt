@@ -34,7 +34,7 @@ fun main(args: Array<String>) {
                 val found = repository.searchAll(keyword)
                 println("keyword=$keyword; matches=${found.items.map { it.title to it.id }}")
                 for (series in found.items.take(1)) {
-                    val detail = repository.detail(series.id)
+                    val detail = repository.detail(series)
                     println("series=${series.title}; episodes=${detail.episodes.size}")
                     for (id in detail.episodes.take(2)) {
                         try {
@@ -61,14 +61,15 @@ fun main(args: Array<String>) {
         var failures = 0
         var verified = 0
         try {
-            val home = repository.home()
+            val keyword = args.getOrNull(args.indexOf("--keyword") + 1)?.takeIf { "--keyword" in args }
+            val home = if (keyword == null) repository.home() else repository.searchAll(keyword)
             for ((seriesIndex, series) in home.items.take(2).withIndex()) {
-                val detail = repository.detail(series.id)
+                val detail = repository.detail(series)
                 println("tv series=${detail.series.title}; episodes=${detail.episodes.size}")
                 for ((index, id) in detail.episodes.take(2).withIndex()) {
                     try {
                         val ladder = repository.streamLadderWithCompatibility(id)
-                        val rendition = ladder.playbackOrder(720) { it.codec.lowercase() in listOf("h264", "h265", "avc", "hevc") }.first()
+                        val rendition = ladder.playbackOrder(720) { it.codec.lowercase() in listOf("h264", "h265", "avc", "hevc", "bytevc1", "hvc1", "hev1") }.first()
                         RemoteVideo(repository.http, rendition.toStreamInfo()).use { remote ->
                             remote.prepare()
                             val file = java.io.File("/tmp/hongguo-tv-$seriesIndex-$index.mp4")
