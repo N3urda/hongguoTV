@@ -211,4 +211,32 @@ class SearchRecoveryTest {
             assertEquals(if (cancelOnWeb) 0 else 1, f.registrations)
         }
     }
+
+    @Test fun blockedWebAndMissingComicTabStillAllowShortDramaPagination() {
+        for (status in listOf(403, 444, 200)) {
+            val f = Fixture()
+            f.respond = { request ->
+                when {
+                    request.url.host == "hongguoduanju.com" -> status to "<html></html>"
+                    request.url.queryParameter("tab_type") == "19" ->
+                        200 to """{"code":0,"search_tabs":[{"tab_type":11}]}"""
+                    else -> 200 to tab(request, more = true)
+                }
+            }
+            assertEquals("1100", f.repo.searchAll("测试").items.single().id)
+            assertEquals("1111", f.repo.searchAll("测试", 2).items.single().id)
+            assertEquals(1, f.webRequests.size)
+            assertEquals(1, f.appRequests.count { it.url.queryParameter("tab_type") == "19" })
+        }
+    }
+
+    @Test fun missingAllOrOnlyRequestedTabIsAnError() {
+        val f = Fixture()
+        f.respond = { request ->
+            if (request.url.host == "hongguoduanju.com") 403 to "denied"
+            else 200 to """{"code":0,"search_tabs":[]}"""
+        }
+        assertThrows(SearchUnavailableException::class.java) { f.repo.searchAll("测试") }
+        assertThrows(SearchUnavailableException::class.java) { f.repo.searchAll("测试", type = ContentType.COMIC) }
+    }
 }
