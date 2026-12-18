@@ -103,7 +103,7 @@ private class PlaybackVideoRenderer(
         super.onCodecInitialized(name, configuration, initializedTimestampMs, initializationDurationMs)
         initializedMode = videoDecoderMode()
         diagnostics?.videoDecoder = configuration.codecInfo.let {
-            ActiveVideoDecoder(name, it.hardwareAccelerated, it.softwareOnly)
+            ActiveVideoDecoder(name, it.hardwareAccelerated, it.isSoftwareDecoder)
         }
     }
 
@@ -138,7 +138,7 @@ private class PlaybackRenderers(
         // Media3 uses this selector for both track capabilities and codec initialization.
         val videoSelector = MediaCodecSelector { mimeType, secure, tunneling ->
             val candidates = mediaCodecSelector.getDecoderInfos(mimeType, secure, tunneling)
-            if (videoDecoderMode() == VideoDecoderMode.SOFTWARE_ONLY) candidates.filter { it.softwareOnly } else candidates
+            if (videoDecoderMode() == VideoDecoderMode.SOFTWARE_ONLY) candidates.filter { it.isSoftwareDecoder } else candidates
         }
         // The only bundled extension is the Android 5 audio renderer.
         out += PlaybackVideoRenderer(
