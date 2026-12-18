@@ -73,6 +73,18 @@ class HevcDecoderCompatibilityTest {
         assertFalse(supportsSoftwareFormat(codec(false), highLevel))
     }
 
+    @Test fun omxGoogleDecoderWithoutSoftwareFlagStillToleratesOverstatedLevel() {
+        val capabilities = CodecCapabilities.createFromProfileLevel(
+            MimeTypes.VIDEO_H265, CodecProfileLevel.HEVCProfileMain, CodecProfileLevel.HEVCMainTierLevel51)
+        // As reported on Waydroid: not hardware, not vendor, and not flagged software-only.
+        val omx = MediaCodecInfo.newInstance("OMX.google.hevc.decoder", MimeTypes.VIDEO_H265, MimeTypes.VIDEO_H265,
+            capabilities, false, false, false, false, false)
+        val format = highLevel.buildUpon().setWidth(1280).setHeight(720).build()
+        assertFalse(omx.isFormatSupported(format))
+        assertEquals(listOf(omx), videoDecoderCandidates(listOf(omx), format, VideoDecoderMode.AUTOMATIC))
+        assertEquals(listOf(omx), videoDecoderCandidates(listOf(omx), format, VideoDecoderMode.SOFTWARE_ONLY))
+    }
+
     @Test fun levelMismatchCanTryHardwareWhenProfileDimensionsAndFrameRateAreSupported() {
         val capabilities = CodecCapabilities.createFromProfileLevel(
             MimeTypes.VIDEO_H265, CodecProfileLevel.HEVCProfileMain, CodecProfileLevel.HEVCMainTierLevel41,
