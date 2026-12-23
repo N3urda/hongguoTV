@@ -13,7 +13,9 @@ import org.json.JSONObject
 /** Shared anonymous transport for read-only comment lists. Never accepts account credentials. */
 internal class CommentTransport(
     private val playbackSession: PlaybackDeviceSession? = null,
-    private val http: OkHttpClient = OkHttpClient.Builder().callTimeout(20, TimeUnit.SECONDS).followRedirects(false).build(),
+    private val http: OkHttpClient =
+        OkHttpClient.Builder().callTimeout(20, TimeUnit.SECONDS).followRedirects(false)
+            .dns(EgressPreference.dns).build(),
 ) {
     private val signature = CommentSignature()
 

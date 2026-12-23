@@ -90,6 +90,7 @@ internal class PublicFeedBackend(
             .connectTimeout(12, TimeUnit.SECONDS)
             .readTimeout(20, TimeUnit.SECONDS)
             .callTimeout(35, TimeUnit.SECONDS)
+            .dns(EgressPreference.dns)
             .build(),
     account: AccountCredentials? = null,
     private val startupCache: FeedStartupCache? = null,

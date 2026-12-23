@@ -34,6 +34,14 @@ class ViewingPreferencesTest {
         assertTrue(ViewingPreferences.decode(mapOf("showNetworkSpeed" to true)).showNetworkSpeed)
         assertFalse(ViewingPreferences.decode(mapOf("showNetworkSpeed" to "true")).showNetworkSpeed)
     }
+    @Test fun egressDefaultsToAutoAndPersistsAnExplicitIpv4Choice() {
+        assertEquals(com.hongguotv.core.EgressMode.AUTO, ViewingPreferences.decode(emptyMap<String, Any>()).egressMode)
+        for (mode in com.hongguotv.core.EgressMode.entries) {
+            assertEquals(mode, ViewingPreferences.decode(mapOf("egressMode" to mode.name)).egressMode)
+        }
+        assertEquals(com.hongguotv.core.EgressMode.AUTO, ViewingPreferences.decode(mapOf("egressMode" to "IPV6")).egressMode)
+        assertEquals(com.hongguotv.core.EgressMode.AUTO, ViewingPreferences.decode(mapOf("egressMode" to true)).egressMode)
+    }
     @Test fun oldInstallKeepsHomeAndAutoplay() {
         val p = ViewingPreferences.decode(emptyMap<String, Any>())
         assertEquals(0, p.initialTab())

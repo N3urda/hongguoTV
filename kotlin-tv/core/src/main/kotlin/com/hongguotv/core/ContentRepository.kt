@@ -192,6 +192,7 @@ constructor(
             .readTimeout(30, TimeUnit.SECONDS)
             .callTimeout(45, TimeUnit.SECONDS)
             .cookieJar(MemoryCookies())
+            .dns(EgressPreference.dns)
             .build(),
     private val clock: () -> Long = System::currentTimeMillis,
     private val playbackSession: PlaybackDeviceSession = PlaybackDeviceSession(),
