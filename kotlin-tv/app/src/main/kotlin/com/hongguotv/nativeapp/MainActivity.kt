@@ -2529,6 +2529,9 @@ class MainActivity : Activity() {
                     decoder = setting("解码方式  ·  ${library.videoDecoderMode.label}") { showVideoDecoderPicker(decoder, false) }
                     lateinit var route: TextView
                     route = setting("播放线路  ·  ${library.playbackRoute.label}") { showRoutePicker(route, false) }
+                    lateinit var egress: TextView
+                    egress = setting("网络出口  ·  ${library.egressMode.label}") { showEgressPicker(egress) }
+                    content.addView(text("家中网络分发 IPv6 地址但无法连通时，选「仅 IPv4」可避免详情、找剧等页面请求超时；网络正常时保持「自动」。", 14f, muted))
                     toggle("常驻播放进度", library.alwaysShowProgress) { library.alwaysShowProgress = it }
                     toggle("显示网速", library.showNetworkSpeed) { library.showNetworkSpeed = it }
                     toggle("自动连播", library.autoNext) { library.autoNext = it }
@@ -5235,6 +5238,23 @@ class MainActivity : Activity() {
             extra = if (library.playbackRoute != PlaybackRouteTag.AUTO) "恢复自动" else null,
             onExtra = { selectRoute(PlaybackRouteTag.AUTO) },
             onBack = if (inPlayer) ({ showPlaybackSettings(anchor) }) else null)
+    }
+
+    /**
+     * 出口协议切换：默认「自动」沿用系统解析；「仅 IPv4」用于路由器下发
+     * IPv6 前缀但上游不通的家庭网络。切换即保存并对新建连接生效；同时
+     * 清理目录客户端的空闲连接，避免复用旧协议的存活连接。
+     */
+    private fun showEgressPicker(anchor: TextView) {
+        val modes = EgressMode.entries
+        tvTools.choose("网络出口", modes.map { it.label }, anchor, { choice ->
+            val mode = modes[choice]
+            if (mode != library.egressMode) {
+                library.egressMode = mode
+                repository.http.connectionPool.evictAll()
+                anchor.text = "网络出口  ·  ${mode.label}"
+            }
+        }, selected = library.egressMode.ordinal)
     }
 
     private fun showAdvancedPlaybackSettings(anchor: TextView) {

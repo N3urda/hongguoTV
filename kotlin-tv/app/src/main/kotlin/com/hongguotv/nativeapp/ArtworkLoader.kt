@@ -86,6 +86,7 @@ class ArtworkLoader(context: Context) {
             .connectTimeout(5, TimeUnit.SECONDS)
             .readTimeout(8, TimeUnit.SECONDS)
             .callTimeout(12, TimeUnit.SECONDS)
+            .dns(com.hongguotv.core.EgressPreference.dns)
             .build()
     private val workers =
         Executors.newFixedThreadPool(if (lowRam) 1 else 2) { runnable ->

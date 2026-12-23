@@ -110,6 +110,7 @@ class AppUpdateRepository internal constructor(
             .readTimeout(15, TimeUnit.SECONDS)
             .callTimeout(5, TimeUnit.MINUTES)
             .followSslRedirects(false)
+            .dns(EgressPreference.dns)
             .addNetworkInterceptor { chain ->
                 val request = chain.request()
                 val url = request.url
