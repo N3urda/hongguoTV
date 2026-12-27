@@ -485,7 +485,7 @@ internal class Media3TrialPlayback(
     }
     private val items = linkedMapOf<String, MediaItem>()
     private val surface =
-        PlayerView(context).apply {
+        PlaybackSurface.playerView(context, rotation = 0).apply {
             useController = false
             isFocusable = false
             resizeMode = when (frame) {

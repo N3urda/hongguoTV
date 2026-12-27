@@ -33,7 +33,7 @@ private fun Throwable.isPlaybackTimeout(): Boolean =
         this is InterruptedIOException && (message == "timeout" || message == "deadline reached")
 
 /** 只展示已知错误类别，不把响应正文、媒体地址或查询凭据带到界面和日志。 */
-internal fun playbackFailureSummary(problem: Throwable): String {
+internal fun playbackFailureSummary(problem: Throwable, softwareUnavailable: Boolean = false): String {
     val causes = generateSequence(problem) { it.cause }.take(8).toList()
     if (causes.any { it is PlaybackDeviceRegistrationException }) {
         if (causes.any { it is UnknownHostException })
@@ -46,7 +46,8 @@ internal fun playbackFailureSummary(problem: Throwable): String {
         return "播放设备注册失败"
     }
     if (causes.any { it is NoPlayableQualityException })
-        return "本集没有符合当前清晰度和解码能力的片源，可尝试其他集数或解码方式"
+        return if (softwareUnavailable) "本机没有可用的软件视频解码器，请改用硬解优先"
+        else "本集没有符合当前清晰度和解码能力的片源，可尝试其他集数或解码方式"
     if (causes.any { it is EmptyPlaybackResponseException }) return "播放信息接口返回空响应"
     causes.filterIsInstance<ContentHttpException>().firstOrNull()?.let {
         return "播放信息请求失败（HTTP ${it.statusCode}）"
