@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 package com.hongguotv.core
 
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
@@ -62,6 +63,34 @@ class AppCommentPagesTest {
                     )
                     .put("data_list", rows),
             )
+
+    @Test
+    fun episodePagesReuseAnonymousSessionAndSendTheOriginalCursor() {
+        var registrations = 0
+        val session = PlaybackDeviceSession {
+            registrations++
+            DeviceRegister.Registered("333", "444")
+        }
+        val cursors = mutableListOf<String>()
+        val http = okhttp3.OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            assertEquals("333", request.url.queryParameter("device_id"))
+            assertEquals("444", request.url.queryParameter("iid"))
+            assertEquals("4", request.header("Comment-Source"))
+            assertEquals("18", request.header("Server-Channel"))
+            assertNull(request.header("Authorization"))
+            val buffer = okio.Buffer()
+            request.body!!.writeTo(buffer)
+            cursors += JSONObject(buffer.readUtf8()).getString("cursor")
+            okhttp3.Response.Builder().request(request).protocol(okhttp3.Protocol.HTTP_1_1)
+                .code(200).message("OK").body(page(more = cursors.size == 1).toString().toResponseBody()).build()
+        }.build()
+        val pages = AppCommentPages(CommentTransport(session, http))
+        val first = pages.read("123456", "234567", "")
+        pages.read("123456", "234567", first.getString("nextCursor"))
+        assertEquals(listOf("", cursor(20)), cursors)
+        assertEquals(1, registrations)
+    }
 
     @Test
     fun preservesRealIdentityTotalsAndCursorWhileDeduplicating() {

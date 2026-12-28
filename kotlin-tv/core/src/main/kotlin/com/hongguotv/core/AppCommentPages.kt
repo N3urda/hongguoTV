@@ -5,8 +5,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /** App episode comments, including the server-issued continuation cursor. No write methods. */
-class AppCommentPages {
-    private val transport = CommentTransport()
+class AppCommentPages internal constructor(private val transport: CommentTransport) {
+    constructor() : this(CommentTransport(PlaybackDeviceSession.shared))
 
     fun read(series: String, episode: String, cursor: String): JSONObject {
         require(series.matches(Regex("[0-9]{6,30}")) && episode.matches(Regex("[0-9]{6,30}")))

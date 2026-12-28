@@ -25,6 +25,8 @@ import com.hongguotv.core.Detail
 import com.hongguotv.core.DeviceRegister
 import com.hongguotv.core.NativePlaybackProvider
 import com.hongguotv.core.PlaybackDeviceSession
+import com.hongguotv.core.PlaybackRoutePreference
+import com.hongguotv.core.PlaybackRouteTag
 import com.hongguotv.core.DiscoverySelection
 import com.hongguotv.core.Rendition
 import com.hongguotv.core.RemoteVideo
@@ -199,7 +201,7 @@ class LivePlaybackInstrumentation : Instrumentation() {
                     .body("""{"device_id":321,"install_id":654}""".toResponseBody()).build()
             }
             requests++
-            check(request.url.host == "reading.snssdk.com")
+            check(request.url.host == (PlaybackRoutePreference.host() ?: "reading.snssdk.com"))
             check(request.header("Cookie") == null && request.header("Authorization") == null)
             check(!request.header("x-medusa").isNullOrEmpty())
             val fixture = """{"code":0,"data":{"1004":{"$episode":{"video_model":{"video_list":[{"main_url":"https://media.example/$episode.mp4","codec_type":"h264","vwidth":720,"vheight":1280}]}}}}}"""
@@ -218,6 +220,15 @@ class LivePlaybackInstrumentation : Instrumentation() {
         } else {
             check(repository.streamLadderWithCompatibility("123").renditions.single().quality == 720)
             check(requests == 1) { "Provider fallback must not duplicate a model request" }
+        }
+        val previous = PlaybackRoutePreference.pinned
+        try {
+            PlaybackRoutePreference.pinned = PlaybackRouteTag.LF
+            val before = requests
+            check(repository.streamLadderWithCompatibility(episode).renditions.single().quality == 720)
+            check(requests == before + 1 && device.routeHealthy(PlaybackRouteTag.LF) == true)
+        } finally {
+            PlaybackRoutePreference.pinned = previous
         }
         check(registrations == 1) { "Expected one registration shared across model requests" }
         check(RustPlaybackCore.providerRevision(path) == expectedProvider)
@@ -456,30 +467,41 @@ class LivePlaybackInstrumentation : Instrumentation() {
                         try { sendPointerSync(event) } finally { event.recycle() }
                     }
                 }
+                // Input dispatch, the posted click and layout can finish on separate frames.
+                // Assert on the instrumentation thread so a timeout reports a test failure.
+                fun awaitUi(message: String, ready: () -> Boolean) {
+                    val deadline = SystemClock.uptimeMillis() + 3000
+                    do {
+                        var met = false
+                        runOnMainSync { met = ready() }
+                        if (met) return
+                        SystemClock.sleep(32)
+                    } while (SystemClock.uptimeMillis() < deadline)
+                    error(message)
+                }
                 lateinit var surface: Pair<Float, Float>
+                awaitUi("Player controls did not settle before tap") {
+                    current.hasWindowFocus() && !field("panel").getBoolean(current)
+                }
                 runOnMainSync { surface = point(current.window.decorView, .5f, .25f) }
                 gesture(surface)
-                waitForIdleSync()
                 lateinit var from: Pair<Float, Float>
                 lateinit var to: Pair<Float, Float>
-                runOnMainSync {
-                    check(field("panel").getBoolean(current)) { "Tap did not open playback controls" }
+                awaitUi("Tap did not open playback controls") {
                     val bar = field("touchSeekBar").get(current) as SeekBar
-                    check(bar.isShown)
+                    if (!field("panel").getBoolean(current) || !bar.isShown || !bar.isEnabled ||
+                        bar.width == 0 || bar.isLayoutRequested) return@awaitUi false
                     from = point(bar, .2f, .5f)
                     to = point(bar, .55f, .5f)
+                    true
                 }
                 gesture(from, to)
-                waitForIdleSync()
-                runOnMainSync {
-                    val p = player()!!
-                    check(p.currentPosition in (p.duration * .47).toLong()..(p.duration * .65).toLong()) {
-                        "Dragging the playback progress bar did not seek"
-                    }
+                awaitUi("Dragging the playback progress bar did not seek") {
+                    val p = player() ?: return@awaitUi false
+                    p.duration > 0 && p.currentPosition in (p.duration * .47).toLong()..(p.duration * .65).toLong()
                 }
                 gesture(surface)
-                waitForIdleSync()
-                runOnMainSync { check(!field("panel").getBoolean(current)) }
+                awaitUi("Tap did not close playback controls") { !field("panel").getBoolean(current) }
                 sendStatus(0, Bundle().apply { putString("stream", "PASS: phone tap controls and drag to seek\n") })
             }
             val library = field("library").get(current) as Library

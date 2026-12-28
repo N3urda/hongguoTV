@@ -952,8 +952,6 @@ constructor(
         RequestScope.withDeadline(System.nanoTime() + TimeUnit.SECONDS.toNanos(if (speculative) 2 else 8)) {
             val profile = if (speculative) playbackSession.existing()
                 ?: throw IOException("播放设备尚未就绪") else playbackSession.profile(http)
-            NativePlaybackProvider.ladder(id, profile, http, speculative, onPrimaryEmpty)
-                ?.let { return@withDeadline it }
             val pinnedHost = PlaybackRoutePreference.host()
             val pinnedRoute = pinnedHost?.let { PlaybackRoutes.Route(single = false, host = it) }
             fun read(identity: PlaybackDeviceSession.Profile): StreamLadder = try {
@@ -991,15 +989,21 @@ constructor(
         onPrimaryEmpty: (() -> Unit)?,
         pinnedHost: String?,
     ): StreamLadder {
-        val primaryTransport = if (!speculative && pinnedHost == null) reserveModelRouteTime(http) else http
+        // The current Wasm ABI chooses its own hosts. A manual route must stay pinned.
+        // Keep both resolvers inside the same session recovery and deadline.
+        var usingProvider = pinnedHost == null
         return try {
-            MobilePlayback.ladder(id, profile.values, primaryTransport, MobilePlayback.signer, clock(),
-                host = pinnedHost, acceptable = acceptable)
-                .let { ladder ->
-                    profile.recordPlayablePrimaryModel()
-                    if (preferredQuality == null || ladder.renditions.any { it.quality == preferredQuality && acceptable(it) }) ladder
-                    else addPreferredQuality(ladder, id, profile, pinnedHost, preferredQuality, acceptable)
-                }
+            val resolved = if (usingProvider)
+                NativePlaybackProvider.ladder(id, profile, http, speculative, onPrimaryEmpty)
+            else null
+            val ladder = resolved ?: run {
+                usingProvider = false
+                val transport = if (!speculative && pinnedHost == null) reserveModelRouteTime(http) else http
+                MobilePlayback.ladder(id, profile.values, transport, MobilePlayback.signer, clock(),
+                    host = pinnedHost, acceptable = acceptable).also { profile.recordPlayablePrimaryModel() }
+            }
+            if (preferredQuality == null || ladder.renditions.any { it.quality == preferredQuality && acceptable(it) }) ladder
+            else addPreferredQuality(ladder, id, profile, pinnedHost, preferredQuality, acceptable)
         } catch (primary: IOException) {
             RequestScope.ensureActive()
             if (!speculative && primary is PlaybackSourceException &&
@@ -1014,6 +1018,8 @@ constructor(
                 }
                 return compatible?.takeIf { it.renditions.isNotEmpty() } ?: throw primary
             }
+            // Wasm already tried its own alternatives and reported the primary result.
+            if (usingProvider) throw primary
             val empty = primary as? EmptyPlaybackResponseException
             if (empty != null) profile.recordEmptyPrimaryModel(clock())
             else if (modelTimedOut(primary)) {
