@@ -3108,7 +3108,8 @@ class MainActivity : Activity() {
         val keepRecoveryStatus = recovering || (screen == "player" && playError && index == episodeIndex)
         val reuse =
             screen == "player" && player != null && playerView != null && (!playError || recovering) && !recreateView
-                && ((playerView?.videoSurfaceView is TextureView) == VideoRotation.usesTexture(library.videoRotation))
+                && ((playerView?.videoSurfaceView is TextureView) ==
+                    PlaybackSurface.usesTexture(library.videoRotation, PlaybackSurface.deviceForcesTexture))
         library.setWatched(data.series.id, false)
         val selectedIndex = index.coerceIn(0, data.episodes.lastIndex)
         if (
@@ -3213,8 +3214,7 @@ class MainActivity : Activity() {
             root.removeAllViews()
             root.setBackgroundColor(Color.BLACK)
             val view =
-                (if (VideoRotation.usesTexture(library.videoRotation))
-                    layoutInflater.inflate(R.layout.video_player, root, false) as PlayerView else PlayerView(this)).apply {
+                PlaybackSurface.playerView(this, library.videoRotation).apply {
                     useController = false
                     resizeMode = frameResizeMode()
                     setKeepContentOnPlayerReset(true)
@@ -4388,7 +4388,13 @@ class MainActivity : Activity() {
             allowSlowRecovery = false
         }
         waitForEmptyPlaybackModels = hasEmptyPlaybackModels(problem)
-        lastPlaybackFailure = playbackFailureSummary(problem)
+        // 软件解码被拒时区分「设备没有可用的软件解码器」与「本集没有可解码档位」，前者只能改回硬件解码。
+        val rejectedTrack = generateSequence(problem) { it.cause }.take(8)
+            .filterIsInstance<NoPlayableQualityException>().firstNotNullOfOrNull { it.track }
+        val softwareUnavailable = rejectedTrack != null &&
+            decoderMode(detail?.episodes?.getOrNull(episodeIndex)) == VideoDecoderMode.SOFTWARE_ONLY &&
+            !hasSoftwareVideoDecoder(rejectedTrack.videoFormat())
+        lastPlaybackFailure = playbackFailureSummary(problem, softwareUnavailable)
         lastPlaybackDetail = diagnosticDetail(problem)
         retryPosition = currentPosition().coerceAtLeast(0)
         retryAutoplay = requestedAutoplay && !sleepStopped
@@ -4973,7 +4979,8 @@ class MainActivity : Activity() {
         tvTools.choose("画面旋转 · 仅旋转视频",VideoRotation.options.map { "${it}°" },anchor,{ index ->
             val previous=library.videoRotation; val next=VideoRotation.options[index]
             if(previous==next) return@choose
-            val rebuild=screen=="player" && playerView!=null && VideoRotation.requiresSurfaceRebuild(previous,next)
+            val rebuild=screen=="player" && playerView!=null &&
+                PlaybackSurface.requiresRebuild(previous,next,PlaybackSurface.deviceForcesTexture)
             val selectedEpisode=episodeIndex; val position=currentPosition()
             val autoplay=if(playbackReady) player?.playWhenReady ?: requestedAutoplay else requestedAutoplay
             val ticket=generation

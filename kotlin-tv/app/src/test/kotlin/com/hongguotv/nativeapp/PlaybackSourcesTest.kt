@@ -73,6 +73,19 @@ class PlaybackSourcesTest {
     }
 
     @Test
+    fun softwareModeWithoutAnySoftwareDecoderNamesTheRealObstacle() {
+        assertEquals(
+            "本机没有可用的软件视频解码器，请改用硬解优先",
+            playbackFailureSummary(NoPlayableQualityException(), softwareUnavailable = true),
+        )
+        // 硬件解码模式下的同一异常仍是片源/清晰度提示。
+        assertEquals(
+            "本集没有符合当前清晰度和解码能力的片源，可尝试其他集数或解码方式",
+            playbackFailureSummary(NoPlayableQualityException(), softwareUnavailable = false),
+        )
+    }
+
+    @Test
     fun firstPlayableEpisodeSkipsDeterministicFailuresWithinFirstThreeEpisodes() {
         val episodes = listOf("ep1", "ep2", "ep3", "ep4")
         val attempts = mutableListOf<String>()
