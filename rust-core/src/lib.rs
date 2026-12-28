@@ -16,7 +16,7 @@ pub fn valid_id(value: &str) -> bool {
 }
 
 #[cfg(feature = "models")]
-pub mod model;
+pub use hongguo_provider::model;
 
 #[cfg(feature = "web")]
 pub mod source;
@@ -25,6 +25,12 @@ pub mod web;
 
 #[cfg(feature = "android-jni")]
 mod android_jni;
+
+#[cfg(feature = "android-jni")]
+mod android_provider;
+
+#[cfg(feature = "provider-host")]
+pub mod provider;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ResumeTarget {
@@ -218,8 +224,8 @@ mod tests {
 
 #[cfg(feature = "registered")]
 mod cenc;
-#[cfg(feature = "registered")]
-mod crypto;
+#[cfg(all(test, feature = "registered"))]
+use hongguo_provider::crypto;
 #[cfg(feature = "registered")]
 pub mod registered;
 
@@ -227,4 +233,4 @@ pub mod registered;
 pub mod social;
 
 #[cfg(feature = "registered")]
-mod v5;
+use hongguo_provider::v5;

@@ -2,19 +2,34 @@
 //! Anonymous registered playback, ported from main's DeviceRegister,
 //! PlaybackDeviceSession, MobilePlayback/v5 and singleVideoModel/PlayerSignature.
 //! Keep one instance per application. Account cookies never enter this client.
+#[cfg(test)]
+use crate::crypto;
 use crate::{
-    crypto,
-    model::{ModelError, PlaybackModel},
+    model::ModelError,
+    provider::{MAX_REQUESTS, Provider, ProviderStore, Reply},
     source::{Ladder, ResponseReadError, read_response_limited, valid_id},
 };
 use anyhow::Context;
-use flate2::{Compression, write::GzEncoder};
+use hongguo_provider::contract::{RegistrationDecision, RegistrationInput, RegistrationInvocation};
+#[cfg(test)]
+use hongguo_provider::protocol::{ALTERNATE_PRELOAD, MODEL, PRELOAD, TAB};
+#[cfg(test)]
+use hongguo_provider::registration::REGISTER;
+use hongguo_provider::{
+    contract::{Decision, Failure, Identity, Invocation, NetworkRequest, ResolveInput},
+    protocol::UA,
+    registration::register as built_in_registration,
+    resolver::resolve_from,
+};
 use rand::RngCore;
+#[cfg(test)]
+use reqwest::Url;
 use reqwest::{
-    Client, Url,
+    Client,
     header::{HeaderMap, HeaderValue, SET_COOKIE},
     redirect,
 };
+#[cfg(test)]
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
@@ -29,14 +44,6 @@ mod profile;
 pub use profile::DeviceProfileStore;
 use profile::ProfileStorage;
 
-const REGISTER: &str = "https://log5-applog-lf.fqnovel.com/service/2/device_register/?tt_data=a&cronet_version=8d40f833_2026-03-03&ttnet_version=4.2.243.31-douyin&use_store_region_cookie=1";
-const TAB: &str =
-    "https://api5-normal-sinfonlineb.fqnovel.com/reading/bookapi/video_tab/multi_video_model/v1/";
-const MODEL: &str = "https://api5-normal-sinfonlineb.fqnovel.com/novel/player/video_model/v1/";
-const MOBILE_MODEL: &str = "https://reading.snssdk.com/novel/player/video_model/v1/";
-const ALTERNATE_MOBILE_MODEL: &str =
-    "https://api5-normal-sinfonlineb.fqnovel.com/novel/player/video_model/v1/";
-const UA: &str = "com.phoenix.read/73532 (Linux; U; Android 16; zh_CN; 25053RT47C; Build/BP2A.250605.031.A3; Cronet/TTNetVersion:04657795 2026-01-23 QuicVersion:c67e9834 2025-09-08)";
 const LIMIT: usize = 2 * 1024 * 1024;
 
 /// Failures while obtaining a registered playback model, before opening the media.
@@ -52,6 +59,7 @@ pub enum PlaybackError {
     ResponseTooLarge,
     DeviceUnavailable,
     InvalidDeviceResponse,
+    ProviderFailed,
     Preparation,
     Model(ModelError),
 }
@@ -68,6 +76,7 @@ impl fmt::Display for PlaybackError {
             Self::ResponseTooLarge => f.write_str("注册源响应超过大小限制"),
             Self::DeviceUnavailable => f.write_str("播放设备注册暂不可用，请稍后重试"),
             Self::InvalidDeviceResponse => f.write_str("播放设备注册响应无效"),
+            Self::ProviderFailed => f.write_str("取流插件执行失败，重试时将使用备用版本"),
             Self::Preparation => f.write_str("无法准备注册源请求"),
             Self::Model(error) => error.fmt(f),
         }
@@ -89,6 +98,19 @@ impl From<ModelError> for PlaybackError {
     }
 }
 
+impl From<Failure> for PlaybackError {
+    fn from(error: Failure) -> Self {
+        match error {
+            Failure::Empty => Self::EmptyResponse,
+            Failure::RetryLater => Self::RetryLater,
+            Failure::Http(status) => Self::HttpStatus(status),
+            Failure::ResponseTooLarge => Self::ResponseTooLarge,
+            Failure::Model(error) => Self::Model(error),
+            Failure::Preparation => Self::Preparation,
+        }
+    }
+}
+
 impl PlaybackError {
     fn from_request(error: reqwest::Error) -> Self {
         if error.is_timeout() {
@@ -105,7 +127,18 @@ pub(crate) struct Device {
     pub(crate) install_id: String,
     pub(crate) cdid: String,
     pub(crate) cookie: Option<HeaderValue>,
+    pub(crate) registration_epoch: u64,
 }
+impl From<&Device> for Identity {
+    fn from(device: &Device) -> Self {
+        Self {
+            device_id: device.device_id.clone(),
+            install_id: device.install_id.clone(),
+            cdid: device.cdid.clone(),
+        }
+    }
+}
+
 #[derive(Default)]
 struct Session {
     device: Option<Arc<Device>>,
@@ -120,12 +153,19 @@ struct Session {
 pub struct RegisteredSource {
     client: Client,
     session: Mutex<Session>,
+    #[cfg(test)]
     register_url: Url,
+    #[cfg(test)]
     model_url: Url,
+    #[cfg(test)]
     tab_url: Url,
+    #[cfg(test)]
     mobile_url: Option<Url>,
+    #[cfg(test)]
     alternate_mobile_url: Url,
-    signer: crate::v5::Signer,
+    signer_seed: [u8; 18],
+    started_ms: u64,
+    providers: Option<Arc<ProviderStore>>,
 }
 impl RegisteredSource {
     pub fn new() -> anyhow::Result<Self> {
@@ -138,15 +178,24 @@ impl RegisteredSource {
             .user_agent(UA)
             .build()
             .context("无法初始化注册源连接")?;
+        let mut signer_seed = [0; 18];
+        rand::rngs::OsRng.fill_bytes(&mut signer_seed);
         Ok(Self {
             client,
             session: Mutex::new(Session::default()),
+            #[cfg(test)]
             register_url: Url::parse(REGISTER)?,
+            #[cfg(test)]
             model_url: Url::parse(MODEL)?,
+            #[cfg(test)]
             tab_url: Url::parse(TAB)?,
-            mobile_url: Some(Url::parse(MOBILE_MODEL)?),
-            alternate_mobile_url: Url::parse(ALTERNATE_MOBILE_MODEL)?,
-            signer: crate::v5::Signer::new(now_ms()),
+            #[cfg(test)]
+            mobile_url: Some(Url::parse(PRELOAD)?),
+            #[cfg(test)]
+            alternate_mobile_url: Url::parse(ALTERNATE_PRELOAD)?,
+            signer_seed,
+            started_ms: now_ms(),
+            providers: None,
         })
     }
 
@@ -154,6 +203,11 @@ impl RegisteredSource {
     /// Build one source per application so the identity and writes are shared.
     pub fn with_profile_store(mut self, store: impl DeviceProfileStore + 'static) -> Self {
         self.session.get_mut().storage = ProfileStorage::Unread(Arc::new(store));
+        self
+    }
+
+    pub fn with_provider_store(mut self, store: Arc<ProviderStore>) -> Self {
+        self.providers = Some(store);
         self
     }
 
@@ -172,9 +226,12 @@ impl RegisteredSource {
         {
             state.device = Some(device);
         }
+        let registration_epoch = self.registration_epoch();
         let cooling = state.retry_after.is_some_and(|at| Instant::now() < at);
         if let Some(device) = &state.device {
-            if state.empty_rounds < 2 || cooling {
+            if (device.registration_epoch == registration_epoch && state.empty_rounds < 2)
+                || cooling
+            {
                 return Ok(device.clone());
             }
         } else if cooling {
@@ -188,59 +245,135 @@ impl RegisteredSource {
         state.storage.save(&fresh);
         Ok(fresh)
     }
-    async fn register(&self) -> Result<Device, PlaybackError> {
-        let now = now_ms();
-        let json = registration_payload(now);
-        let mut random = [0; 32];
-        rand::rngs::OsRng.fill_bytes(&mut random);
-        let body = crypto::tt_encrypt(&gzip_json(&json)?, &random);
-        let response = self
-            .client
-            .post(self.register_url.clone())
-            .header("Content-Type", "application/octet-stream;tt-data=a")
-            .header("log-encode-type", "gzip")
-            .header("x-ss-dp", "8662")
-            .header("x-ss-req-ticket", now.to_string())
-            .header("x-vc-bdturing-sdk-version", "4.0.3.cn")
-            .header("lc", "101")
-            .header("sdk-version", "2")
-            .header("passport-sdk-version", "5051452")
-            .header("x-neptune", "-8|50:51:59:30:40:47:49:39")
-            .header(
-                "x-ss-stub",
-                crypto::hex_string(&crypto::md5(&body)).to_uppercase(),
-            )
-            .body(body)
-            .send()
+    pub async fn prepare_registration(&self) -> Result<(), PlaybackError> {
+        tokio::time::timeout(Duration::from_secs(12), self.identity())
             .await
-            .map_err(PlaybackError::from_request)?;
-        let cookie = registration_cookie(response.headers());
-        let bytes = response_bytes(response).await?;
-        let value: Value =
-            serde_json::from_slice(&bytes).map_err(|_| PlaybackError::InvalidDeviceResponse)?;
-        let mut device = parse_device(&value)?;
-        device.cookie = cookie;
-        Ok(device)
+            .map_err(|_| PlaybackError::Timeout)?
+            .map(|_| ())
+    }
+
+    pub fn registration_epoch(&self) -> u64 {
+        self.providers
+            .as_ref()
+            .and_then(|store| store.active())
+            .map_or(hongguo_provider::contract::REGISTRATION_EPOCH, |p| {
+                p.registration_epoch()
+            })
+    }
+
+    pub fn provider_revision(&self) -> Option<u64> {
+        self.providers.as_ref()?.active().map(|p| p.revision())
+    }
+
+    async fn register(&self) -> Result<Device, PlaybackError> {
+        let provider = self.providers.as_ref().and_then(|store| store.active());
+        match self.run_registration(provider.as_ref()).await {
+            Err(ResolveError::Provider { sent }) => {
+                if let (Some(store), Some(provider)) = (&self.providers, &provider) {
+                    store.reject(provider);
+                }
+                if sent {
+                    return Err(PlaybackError::ProviderFailed);
+                }
+                self.run_registration(None)
+                    .await
+                    .map_err(|error| match error {
+                        ResolveError::Provider { .. } => PlaybackError::Preparation,
+                        ResolveError::Upstream(error) => error,
+                    })
+            }
+            Err(ResolveError::Upstream(error)) => Err(error),
+            Ok(device) => Ok(device),
+        }
+    }
+
+    async fn run_registration(
+        &self,
+        provider: Option<&Arc<Provider>>,
+    ) -> Result<Device, ResolveError> {
+        let mut response = None;
+        let mut cookie = None;
+        for sent in 0..=MAX_REQUESTS {
+            let input = RegistrationInput {
+                context: BTreeMap::new(),
+                response,
+            };
+            let decision = if let Some(provider) = provider {
+                let runner = provider.clone();
+                tokio::task::spawn_blocking(move || runner.register(input))
+                    .await
+                    .ok()
+                    .and_then(Result::ok)
+                    .ok_or(ResolveError::Provider { sent: sent > 0 })?
+            } else {
+                let mut entropy = [0; 32];
+                rand::rngs::OsRng.fill_bytes(&mut entropy);
+                built_in_registration(&RegistrationInvocation {
+                    input,
+                    now_ms: now_ms(),
+                    entropy,
+                })
+            };
+            match decision {
+                RegistrationDecision::Ready {
+                    device_id,
+                    install_id,
+                } => {
+                    return Ok(Device {
+                        device_id,
+                        install_id,
+                        cdid: Uuid::new_v4().to_string(),
+                        registration_epoch: provider
+                            .map_or(hongguo_provider::contract::REGISTRATION_EPOCH, |p| {
+                                p.registration_epoch()
+                            }),
+                        cookie,
+                    });
+                }
+                RegistrationDecision::Failed { error } => {
+                    return Err(ResolveError::Upstream(match error {
+                        Failure::Model(ModelError::InvalidResponse) => {
+                            PlaybackError::InvalidDeviceResponse
+                        }
+                        error => error.into(),
+                    }));
+                }
+                RegistrationDecision::Request { request } if sent < MAX_REQUESTS => {
+                    let url = request.url;
+                    #[cfg(test)]
+                    let url = {
+                        let _ = url;
+                        self.register_url.clone()
+                    };
+                    let mut call = self.client.post(url).body(request.body.unwrap_or_default());
+                    for (key, value) in request.headers {
+                        call = call.header(key, value);
+                    }
+                    let reply = call
+                        .send()
+                        .await
+                        .map_err(|e| ResolveError::Upstream(PlaybackError::from_request(e)))?;
+                    cookie = registration_cookie(reply.headers()).or(cookie);
+                    let bytes = response_bytes(reply)
+                        .await
+                        .map_err(ResolveError::Upstream)?;
+                    response = Some(Reply {
+                        continuation: request.continuation,
+                        status: 200,
+                        retry_after: false,
+                        body: bytes,
+                    });
+                }
+                RegistrationDecision::Request { .. } => {
+                    return Err(ResolveError::Provider { sent: true });
+                }
+            }
+        }
+        unreachable!()
     }
     async fn resolve(&self, episode: &str) -> Result<Ladder, PlaybackError> {
         let device = self.identity().await?;
-        let result = if let Some(url) = &self.mobile_url {
-            match self.fetch_mobile(url.clone(), episode, &device).await {
-                Err(PlaybackError::EmptyResponse) => match self.fetch_tab(episode, &device).await {
-                    Err(PlaybackError::Model(ModelError::NoPlayableSource)) => {
-                        self.fetch_mobile(self.alternate_mobile_url.clone(), episode, &device)
-                            .await
-                    }
-                    result => result,
-                },
-                Err(PlaybackError::Model(ModelError::NoPlayableSource)) => {
-                    self.fetch(episode, &device).await
-                }
-                result => result,
-            }
-        } else {
-            self.fetch(episode, &device).await
-        };
+        let result = self.resolve_ladder(episode, &device).await;
         let mut state = self.session.lock().await;
         if state
             .device
@@ -255,186 +388,158 @@ impl RegisteredSource {
                 _ => state.empty_rounds = 0,
             }
         }
-        result.map(Ladder::registered)
+        result
     }
-    async fn fetch_mobile(
+
+    async fn resolve_ladder(
         &self,
-        mut url: Url,
         episode: &str,
         device: &Device,
-    ) -> Result<PlaybackModel, PlaybackError> {
-        let values = mobile_query(device);
-        let payload = json!({
-            "video_id": episode, "video_id_type": 0, "device_level": 4,
-            "need_all_video_definition": true, "need_mp4_align": false,
-            "use_os_player": false, "video_platform": 1024,
-            "source": 4, "from_video_id": ""
-        });
-        let body = gzip_json(&payload)?;
-        let (query, headers) = self
-            .signer
-            .sign(&values, &body, now_ms())
-            .map_err(|_| PlaybackError::Preparation)?;
-        url.set_query(Some(&query));
-        let mut request = self
-            .client
-            .post(url)
-            .header("Accept", "application/json")
-            .header("Content-Type", "application/json; charset=utf-8")
-            .header("Content-Encoding", "gzip");
-        for (key, value) in headers {
-            request = request.header(key, value);
-        }
-        let response = request
-            .body(body)
-            .send()
-            .await
-            .map_err(PlaybackError::from_request)?;
-        let bytes = response_bytes(response).await?;
-        let model = PlaybackModel::single_model(&bytes, episode)?;
-        match PlaybackModel::from_value(&model) {
-            Err(error @ (ModelError::NoPlayableSource | ModelError::InvalidResponse)) => {
-                let url = fallback_url(&model).ok_or(error)?;
-                for codec in ["1", "3"] {
-                    match self.fetch_compatible(with_codec_type(&url, codec)).await {
-                        Err(PlaybackError::Model(ModelError::NoPlayableSource)) => {}
-                        result => return result,
+    ) -> Result<Ladder, PlaybackError> {
+        if let Some(store) = &self.providers {
+            let loader = store.clone();
+            if let Ok(Some(provider)) = tokio::task::spawn_blocking(move || loader.active()).await {
+                match self.run_provider(episode, device, Some(&provider)).await {
+                    Ok(ladder) => {
+                        let store = store.clone();
+                        let _ = tokio::task::spawn_blocking(move || store.mark_resolved(&provider))
+                            .await;
+                        return Ok(ladder);
+                    }
+                    Err(ResolveError::Upstream(error)) => return Err(error),
+                    Err(ResolveError::Provider { sent }) => {
+                        let store = store.clone();
+                        let _ = tokio::task::spawn_blocking(move || store.reject(&provider)).await;
+                        // Retrying a failed module after it sent a request would repeat upstream work.
+                        if sent {
+                            return Err(PlaybackError::ProviderFailed);
+                        }
                     }
                 }
-                Err(ModelError::NoPlayableSource.into())
             }
-            result => result.map_err(Into::into),
         }
+        self.run_provider(episode, device, None)
+            .await
+            .map_err(|error| match error {
+                ResolveError::Upstream(error) => error,
+                ResolveError::Provider { .. } => PlaybackError::Preparation,
+            })
     }
 
-    async fn fetch_tab(
+    async fn run_provider(
         &self,
         episode: &str,
         device: &Device,
-    ) -> Result<PlaybackModel, PlaybackError> {
-        let mut values = mobile_query(device);
-        values.extend(
-            [
-                ("video_id", episode),
-                ("video_id_type", "0"),
-                ("device_level", "1"),
-                ("need_all_video_definition", "1"),
-                ("need_mp4_align", "0"),
-                ("use_os_player", "0"),
-                ("video_platform", "1024"),
-                ("source", "0"),
-                ("from_video_id", ""),
-            ]
-            .map(|(key, value)| (key.to_owned(), value.to_owned())),
-        );
-        // The empty body is used for the v5 digest only. No POST headers go on the wire.
-        let (query, mut headers) = self
-            .signer
-            .sign(&values, &[], now_ms())
-            .map_err(|_| PlaybackError::Preparation)?;
-        headers.remove("x-ss-stub");
-        let mut url = self.tab_url.clone();
-        url.set_query(Some(&query));
-        let mut request = self.client.get(url)
-            .header("User-Agent", "com.phoenix.read/73932 (Linux; U; Android 16; zh_CN; 25053RT47C; Build/BP2A.250605.031.A3; Cronet/TTNetVersion:04657795 2026-01-23 QuicVersion:c67e9834 2025-09-08)")
-            .header("Accept", "application/json; charset=utf-8")
-            .header("Accept-Language", "zh-CN,zh;q=0.9");
-        for (key, value) in headers {
-            request = request.header(key, value);
-        }
-        let response = request.send().await.map_err(PlaybackError::from_request)?;
-        let bytes = response_bytes(response).await?;
-        PlaybackModel::decode_tab_response(&bytes, episode).map_err(Into::into)
-    }
-
-    async fn fetch(&self, episode: &str, device: &Device) -> Result<PlaybackModel, PlaybackError> {
-        let now = now_ms();
-        let query = playback_query(device, now);
-        let body=format!("{{\"biz_param\":{{\"need_all_video_definition\":true,\"video_platform\":3}},\"content_type\":1,\"video_id\":\"{episode}\"}}").into_bytes();
-        let mut nonce = [0; 11];
-        rand::rngs::OsRng.fill_bytes(&mut nonce);
-        let mut url = self.model_url.clone();
-        url.set_query(Some(&query));
-        let mut request = self
-            .client
-            .post(url)
-            .header("Content-Type", "application/json; charset=utf-8")
-            .header("Accept", "application/json")
-            .header("Sdk-Version", "2")
-            .header("X-XS-From-Web", "0");
-        for (key, value) in crypto::headers(&query, Some(&body), &device.device_id, now, &nonce) {
-            request = request.header(key, value);
-        }
-        let response = request
-            .body(body)
-            .send()
-            .await
-            .map_err(PlaybackError::from_request)?;
-        let bytes = response_bytes(response).await?;
-        let model = PlaybackModel::single_model(&bytes, episode)?;
-        match PlaybackModel::from_value(&model) {
-            Ok(model) => Ok(model),
-            Err(error @ (ModelError::NoPlayableSource | ModelError::InvalidResponse)) => {
-                self.fetch_compatible(fallback_url(&model).ok_or(error)?)
-                    .await
+        provider: Option<&Arc<Provider>>,
+    ) -> Result<Ladder, ResolveError> {
+        let mut response = None;
+        for index in 0..=MAX_REQUESTS {
+            let input = ResolveInput {
+                episode: episode.to_owned(),
+                identity: device.into(),
+                primary_only: false,
+                response,
+            };
+            let decision = if let Some(provider) = provider {
+                let runner = provider.clone();
+                let Ok(Ok(decision)) =
+                    tokio::task::spawn_blocking(move || runner.step(input)).await
+                else {
+                    return Err(ResolveError::Provider { sent: index > 0 });
+                };
+                decision
+            } else {
+                let mut entropy = [0; 24];
+                rand::rngs::OsRng.fill_bytes(&mut entropy);
+                #[cfg(test)]
+                let mobile = self.mobile_url.is_some();
+                #[cfg(not(test))]
+                let mobile = true;
+                resolve_from(
+                    &Invocation {
+                        input,
+                        now_ms: now_ms(),
+                        started_ms: self.started_ms,
+                        signer_seed: self.signer_seed,
+                        entropy,
+                    },
+                    mobile,
+                )
+            };
+            match decision {
+                Decision::Ready { variants, .. } => return Ok(Ladder::registered(variants)),
+                Decision::Failed { error } => return Err(ResolveError::Upstream(error.into())),
+                Decision::Request { request } if index < MAX_REQUESTS => {
+                    response = Some(
+                        self.execute_provider_request(request)
+                            .await
+                            .map_err(ResolveError::Upstream)?,
+                    );
+                }
+                Decision::Request { .. } => return Err(ResolveError::Provider { sent: true }),
             }
-            Err(error) => Err(error.into()),
         }
+        unreachable!("each provider loop either resolves or reaches the request limit")
     }
 
-    async fn fetch_compatible(&self, url: Url) -> Result<PlaybackModel, PlaybackError> {
-        let response = self
-            .client
-            .get(url)
-            .header("Accept", "application/json")
-            .send()
+    async fn execute_provider_request(
+        &self,
+        request: NetworkRequest,
+    ) -> Result<Reply, PlaybackError> {
+        #[cfg(test)]
+        let request = self.fixture_request(request);
+        let mut call = match request.body {
+            Some(body) => self.client.post(request.url).body(body),
+            None => self.client.get(request.url),
+        };
+        for (name, value) in request.headers {
+            call = call.header(name, value);
+        }
+        let response = call.send().await.map_err(PlaybackError::from_request)?;
+        let status = response.status().as_u16();
+        if !response.status().is_success() {
+            return Err(PlaybackError::HttpStatus(status));
+        }
+        if response.headers().contains_key("retry-after") {
+            return Err(PlaybackError::RetryLater);
+        }
+        let body = read_response_limited(response, LIMIT)
             .await
-            .map_err(PlaybackError::from_request)?;
-        let bytes = response_bytes(response).await?;
-        let root: Value =
-            serde_json::from_slice(&bytes).map_err(|_| ModelError::InvalidResponse)?;
-        crate::model::check_status(&root)?;
-        let info = root
-            .pointer("/video_info/data")
-            .ok_or(ModelError::InvalidResponse)?;
-        PlaybackModel::from_value(info).map_err(Into::into)
+            .map_err(read_error)?;
+        Ok(Reply {
+            continuation: request.continuation,
+            status,
+            retry_after: false,
+            body,
+        })
+    }
+
+    #[cfg(test)]
+    fn fixture_request(&self, mut request: NetworkRequest) -> NetworkRequest {
+        let endpoint = &request.url[..url::Position::AfterPath];
+        let fixture = if endpoint == PRELOAD {
+            self.mobile_url.as_ref()
+        } else if endpoint == TAB {
+            Some(&self.tab_url)
+        } else if endpoint == MODEL && !request.headers.contains_key("content-encoding") {
+            Some(&self.model_url)
+        } else if endpoint == ALTERNATE_PRELOAD {
+            Some(&self.alternate_mobile_url)
+        } else {
+            None
+        };
+        if let Some(fixture) = fixture {
+            let mut url = fixture.clone();
+            url.set_query(request.url.query());
+            request.url = url;
+        }
+        request
     }
 }
-fn mobile_query(device: &Device) -> Vec<(String, String)> {
-    [
-        ("aid", "8662"),
-        ("app_name", "novelread"),
-        ("version_code", "74732"),
-        ("version_name", "7.4.7.32"),
-        ("update_version_code", "74732"),
-        ("manifest_version_code", "74732"),
-        ("os", "android"),
-        ("ssmix", "a"),
-        ("channel", "update_64"),
-        ("device_platform", "android"),
-        ("device_type", "25053RT47C"),
-        ("device_brand", "Redmi"),
-        ("os_version", "16"),
-        ("os_api", "36"),
-        ("ac", "wifi"),
-        ("language", "zh"),
-        ("host_abi", "arm64-v8a"),
-        ("iid", &device.install_id),
-        ("cdid", &device.cdid),
-        ("device_id", &device.device_id),
-    ]
-    .into_iter()
-    .map(|(k, v)| (k.to_owned(), v.to_owned()))
-    .collect()
-}
 
-fn gzip_json(value: &Value) -> Result<Vec<u8>, PlaybackError> {
-    use std::io::Write;
-    let bytes = serde_json::to_vec(value).map_err(|_| PlaybackError::Preparation)?;
-    let mut gzip = GzEncoder::new(Vec::new(), Compression::default());
-    gzip.write_all(&bytes)
-        .map_err(|_| PlaybackError::Preparation)?;
-    gzip.finish().map_err(|_| PlaybackError::Preparation)
+enum ResolveError {
+    Upstream(PlaybackError),
+    Provider { sent: bool },
 }
 
 async fn response_bytes(response: reqwest::Response) -> Result<Vec<u8>, PlaybackError> {
@@ -446,47 +551,36 @@ async fn response_bytes(response: reqwest::Response) -> Result<Vec<u8>, Playback
     }
     let bytes = read_response_limited(response, LIMIT)
         .await
-        .map_err(|error| match error {
-            ResponseReadError::TooLarge => PlaybackError::ResponseTooLarge,
-            ResponseReadError::Timeout => PlaybackError::Timeout,
-            ResponseReadError::Network => PlaybackError::Network,
-        })?;
+        .map_err(read_error)?;
     if bytes.iter().all(u8::is_ascii_whitespace) {
         return Err(PlaybackError::EmptyResponse);
     }
     Ok(bytes)
 }
+fn read_error(error: ResponseReadError) -> PlaybackError {
+    match error {
+        ResponseReadError::TooLarge => PlaybackError::ResponseTooLarge,
+        ResponseReadError::Timeout => PlaybackError::Timeout,
+        ResponseReadError::Network => PlaybackError::Network,
+    }
+}
+
 pub(crate) fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis() as u64
 }
+#[cfg(test)]
 fn parse_device(value: &Value) -> Result<Device, PlaybackError> {
-    crate::model::check_status(value).map_err(|error| match error {
-        ModelError::InvalidResponse => PlaybackError::InvalidDeviceResponse,
-        error => error.into(),
-    })?;
-    let id = |name: &str| -> Result<String, PlaybackError> {
-        let v = value
-            .get(format!("{name}_str"))
-            .filter(|v| v.as_str().is_some_and(|s| !s.is_empty()))
-            .or_else(|| value.get(name));
-        let text = match v {
-            Some(Value::String(s)) => s.clone(),
-            Some(Value::Number(n)) => n.to_string(),
-            _ => String::new(),
-        };
-        if !valid_device_id(&text) {
-            return Err(PlaybackError::InvalidDeviceResponse);
-        }
-        Ok(text)
-    };
+    let (device_id, install_id) = hongguo_provider::registration::parse_device(value)
+        .map_err(|_| PlaybackError::InvalidDeviceResponse)?;
     Ok(Device {
-        device_id: id("device_id")?,
-        install_id: id("install_id")?,
+        device_id,
+        install_id,
         cdid: Uuid::new_v4().to_string(),
         cookie: None,
+        registration_epoch: hongguo_provider::contract::REGISTRATION_EPOCH,
     })
 }
 
@@ -528,88 +622,15 @@ fn registration_cookie(headers: &HeaderMap) -> Option<HeaderValue> {
         .flatten()
 }
 
-fn playback_query(device: &Device, now: u64) -> String {
-    let mut values = BTreeMap::from([
-        ("ac", "wifi"),
-        ("channel", "update_64"),
-        ("aid", "8662"),
-        ("app_name", "novelread"),
-        ("version_code", "73532"),
-        ("version_name", "7.3.5.32"),
-        ("device_platform", "android"),
-        ("os", "android"),
-        ("ssmix", "a"),
-        ("device_type", "25053RT47C"),
-        ("device_brand", "Redmi"),
-        ("language", "zh"),
-        ("os_api", "36"),
-        ("os_version", "16"),
-        ("manifest_version_code", "73532"),
-        ("resolution", "1280*2772"),
-        ("dpi", "520"),
-        ("update_version_code", "73532"),
-        ("device_id", device.device_id.as_str()),
-        ("iid", device.install_id.as_str()),
-    ]);
-    let ticket = now.to_string();
-    values.insert("_rticket", &ticket);
-    url::form_urlencoded::Serializer::new(String::new())
-        .extend_pairs(values)
-        .finish()
-}
-fn fallback_url(model: &Value) -> Option<Url> {
-    let mut raw = model.get("fallback_api")?.clone();
-    if let Value::Array(rows) = raw {
-        raw = rows.into_iter().next()?;
-    }
-    if let Some(text) = raw.as_str()
-        && let Ok(decoded) = serde_json::from_str::<Value>(text)
-    {
-        raw = decoded;
-    }
-    let text = raw.as_str().or_else(|| raw.get("fallback_api")?.as_str())?;
-    let mut url = crate::source::https_url(text).ok()?;
-    let query: Vec<_> = url
-        .query_pairs()
-        .filter(|(k, v)| !(k == "stream_type" && v == "audio_encrypt"))
-        .map(|(k, v)| (k.into_owned(), v.into_owned()))
-        .collect();
-    url.set_query(None);
-    if !query.is_empty() {
-        url.query_pairs_mut().extend_pairs(query);
-    }
-    Some(url)
-}
-
-fn with_codec_type(endpoint: &Url, codec: &str) -> Url {
-    let mut url = endpoint.clone();
-    let query: Vec<_> = endpoint
-        .query_pairs()
-        .filter(|(name, _)| name != "codec_type")
-        .collect();
-    url.query_pairs_mut()
-        .clear()
-        .extend_pairs(query)
-        .append_pair("codec_type", codec);
-    url
-}
+#[cfg(test)]
 fn registration_payload(now: u64) -> Value {
-    json!({"magic_tag":"ss_app_log","_gen_time":now,"header":{
-        "display_name":"红果免费短剧","update_version_code":73932,"manifest_version_code":73932,
-        "app_version_minor":"7.3.9.32","aid":8662,"channel":"update_64","package":"com.phoenix.read",
-        "app_version":"7.3.9.32","version_code":73932,"sdk_version":"3.7.0-rc.34-fanqie-xiaoshuo",
-        "sdk_target_version":29,"git_hash":"3a88f4e","os":"Android","os_version":"16","os_api":36,
-        "device_model":"25053RT47C","device_brand":"Redmi","device_manufacturer":"Redmi","cpu_abi":"arm64-v8a",
-        "release_build":"b5e187f","density_dpi":520,"display_density":"mdpi","resolution":"1280x2772",
-        "language":"zh","timezone":8,"access":"wifi","not_request_sender":0,"carrier":"CHINA MOBILE",
-        "mcc_mnc":"46000","rom":"eng.root.20231116.160340","rom_version":"W528JS release-keys",
-        "cdid":Uuid::new_v4().to_string(),"sig_hash":"56a962410c494bbaf0b58dba20cae56f",
-        "openudid":Uuid::new_v4().simple().to_string()[..16],"clientudid":Uuid::new_v4().to_string(),
-        "ipv6_list":[],"region":"CN","tz_name":"Asia/Shanghai","tz_offset":28800,"sim_region":"cn",
-        "sim_serial_number":[],"oaid_may_support":false,"req_id":Uuid::new_v4().to_string(),"device_platform":"android",
-        "custom":{"account_region_src":"fallback","host_bit":64,"account_region":"cn","dragon_device_type":"phone"},
-        "pre_installed_channel":"","apk_first_install_time":now,"is_system_app":0,"sdk_flavor":"china","guest_mode":0
-    }})
+    let mut entropy = [0; 32];
+    rand::rngs::OsRng.fill_bytes(&mut entropy);
+    hongguo_provider::registration::payload(&RegistrationInvocation {
+        input: RegistrationInput::default(),
+        now_ms: now,
+        entropy,
+    })
 }
 
 #[cfg(test)]
@@ -827,7 +848,9 @@ mod tests {
             tab_url: base.join("tab").unwrap(),
             mobile_url: None,
             alternate_mobile_url: base.join("alternate").unwrap(),
-            signer: crate::v5::Signer::new(now_ms()),
+            signer_seed: [0; 18],
+            started_ms: now_ms(),
+            providers: None,
         };
         let source = match store {
             Some(store) => source.with_profile_store(store),
@@ -1156,5 +1179,154 @@ mod tests {
         ] {
             assert!(parse_device(&device).is_err());
         }
+    }
+    #[tokio::test]
+    #[ignore = "build rust-provider for wasm32-unknown-unknown first"]
+    async fn compiled_wasm_drives_registration_and_model_through_production_transport() {
+        use ed25519_dalek::{Signer, SigningKey};
+        let mut fixture = fixture(r#"{"device_id":333,"install_id":444}"#, 200,
+            r#"{"code":0,"data":{"video_id":"123","video_model":{"video_list":[{"main_url":"https://media.example/clip.mp4","codec_type":"h264"}]}}}"#,
+            false, "", None).await;
+        let root = tempfile::tempdir().unwrap();
+        let key = SigningKey::from_bytes(&[63; 32]);
+        let wasm =
+            std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(
+                "../rust-provider/target/wasm32-unknown-unknown/release/hongguo_provider.wasm",
+            ))
+            .unwrap();
+        let mut package = [
+            b"HGPWASM1".as_slice(),
+            &hongguo_provider::contract::ABI.to_le_bytes(),
+            &1u64.to_le_bytes(),
+            &wasm,
+        ]
+        .concat();
+        package.extend_from_slice(&key.sign(&package).to_bytes());
+        let store = Arc::new(ProviderStore::new(root.path(), key.verifying_key()));
+        store.install(&package).unwrap();
+        let source = Arc::get_mut(&mut fixture.source).unwrap();
+        source.mobile_url = Some(source.register_url.join("mobile").unwrap());
+        source.providers = Some(store.clone());
+        let ladder = fixture.source.ladder("123").await.unwrap();
+        assert!(ladder.select(1080, None).is_some());
+        assert_eq!(fixture.registers.load(Ordering::SeqCst), 1);
+        assert_eq!(fixture.models.load(Ordering::SeqCst), 1);
+        assert_eq!(fixture.source.provider_revision(), Some(1));
+        let device = fixture.source.identity().await.unwrap();
+        assert_eq!(
+            device.cookie.as_ref().unwrap().to_str().unwrap(),
+            "ttreq=guest-fixture"
+        );
+    }
+    fn epoch_package(epoch: u64, revision: u64, response: &str) -> Vec<u8> {
+        use ed25519_dalek::{Signer, SigningKey};
+        let data = response
+            .bytes()
+            .map(|b| format!("\\{b:02x}"))
+            .collect::<String>();
+        let result = (16u64 << 32) | response.len() as u64;
+        let abi = hongguo_provider::contract::ABI;
+        let wasm = wat::parse_str(format!(
+            r#"(module
+            (memory (export "memory") 1)
+            (data (i32.const 16) "{data}")
+            (func (export "provider_abi") (result i32) i32.const {abi})
+            (func (export "provider_registration_epoch") (result i64) i64.const {epoch})
+            (func (export "provider_alloc") (param i32) (result i32) i32.const 4096)
+            (func (export "provider_step") (param i32 i32) (result i64) unreachable)
+            (func (export "provider_register") (param i32 i32) (result i64) i64.const {result})
+        )"#
+        ))
+        .unwrap();
+        let mut package = [
+            b"HGPWASM1".as_slice(),
+            &abi.to_le_bytes(),
+            &revision.to_le_bytes(),
+            &wasm,
+        ]
+        .concat();
+        package.extend_from_slice(&SigningKey::from_bytes(&[64; 32]).sign(&package).to_bytes());
+        package
+    }
+
+    #[tokio::test]
+    async fn epoch_update_refreshes_identity_but_model_update_reuses_and_persists_it() {
+        let profile = MemoryProfileStore::default();
+        let mut fixture = fixture(
+            r#"{"device_id":333,"install_id":444}"#,
+            200,
+            GOOD,
+            false,
+            "",
+            Some(profile.clone()),
+        )
+        .await;
+        let root = tempfile::tempdir().unwrap();
+        let store = Arc::new(ProviderStore::new(
+            root.path(),
+            ed25519_dalek::SigningKey::from_bytes(&[64; 32]).verifying_key(),
+        ));
+        Arc::get_mut(&mut fixture.source).unwrap().providers = Some(store.clone());
+        let original = fixture.source.identity().await.unwrap();
+        profile.saved.notified().await;
+        fixture.source.session.lock().await.retry_after = None;
+        let response = r#"{"action":"ready","device_id":"555","install_id":"666"}"#;
+        store.install(&epoch_package(1, 1, response)).unwrap();
+        assert!(Arc::ptr_eq(
+            &original,
+            &fixture.source.identity().await.unwrap()
+        ));
+        store.install(&epoch_package(2, 2, response)).unwrap();
+        let refreshed = fixture.source.identity().await.unwrap();
+        assert_eq!(refreshed.device_id, "555");
+        assert_eq!(refreshed.registration_epoch, 2);
+        assert!(!Arc::ptr_eq(&original, &refreshed));
+        assert_eq!(original.device_id, "333");
+        profile.saved.notified().await;
+        assert_eq!(
+            serde_json::from_slice::<Value>(&profile.load().unwrap().unwrap()).unwrap()["registration_epoch"],
+            2
+        );
+        let mut reopened = self::fixture("", 200, GOOD, false, "", Some(profile)).await;
+        Arc::get_mut(&mut reopened.source).unwrap().providers = Some(store);
+        assert_eq!(
+            reopened.source.identity().await.unwrap().registration_epoch,
+            2
+        );
+        assert_eq!(reopened.registers.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn failed_epoch_refresh_keeps_old_identity_and_obeys_cooldown() {
+        let mut fixture = fixture(
+            r#"{"device_id":333,"install_id":444}"#,
+            200,
+            GOOD,
+            false,
+            "",
+            None,
+        )
+        .await;
+        let root = tempfile::tempdir().unwrap();
+        let store = Arc::new(ProviderStore::new(
+            root.path(),
+            ed25519_dalek::SigningKey::from_bytes(&[64; 32]).verifying_key(),
+        ));
+        Arc::get_mut(&mut fixture.source).unwrap().providers = Some(store.clone());
+        let original = fixture.source.identity().await.unwrap();
+        fixture.source.session.lock().await.retry_after = None;
+        store
+            .install(&epoch_package(
+                2,
+                1,
+                r#"{"action":"failed","error":{"reason":"model","detail":"invalid_response"}}"#,
+            ))
+            .unwrap();
+        assert!(fixture.source.identity().await.is_err());
+        assert!(Arc::ptr_eq(
+            &original,
+            &fixture.source.identity().await.unwrap()
+        ));
+        assert_eq!(store.active().unwrap().registration_epoch(), 2);
     }
 }

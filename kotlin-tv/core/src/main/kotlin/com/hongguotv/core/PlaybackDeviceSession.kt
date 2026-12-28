@@ -12,7 +12,9 @@ class PlaybackDeviceRegistrationException(cause: Throwable? = null) :
 
 /** Anonymous playback identity. Register once, then keep the same identity across repositories. */
 class PlaybackDeviceSession(
+    private val registrationEpoch: () -> Long = NativePlaybackProvider::registrationEpoch,
     private val register: (OkHttpClient) -> DeviceRegister.Registered? = { http ->
+        NativePlaybackProvider.register(http) ?: run {
         val request = DeviceRegister.request(VendorConstants.device)
         // Registration has no account cookies. Cancellation belongs to the requesting work scope.
         val transport = http.newBuilder().cookieJar(CookieJar.NO_COOKIES).build()
@@ -22,6 +24,7 @@ class PlaybackDeviceSession(
                 throw EmptyPlaybackResponseException("register-empty ${empty.detail}")
             }
             DeviceRegister.parse(text, response.headers("Set-Cookie"))
+        }
         }
     }
 ) {
@@ -35,6 +38,7 @@ class PlaybackDeviceSession(
         val values: Map<String, String>,
         val cookie: String,
         val routes: PlaybackRoutes = PlaybackRoutes(),
+        val registrationEpoch: Long = 1,
     ) {
         private var playbackSigner: Signer? = null
         private var recommendationSigner: Signer? = null
@@ -86,12 +90,21 @@ class PlaybackDeviceSession(
     private var cdid = UUID.randomUUID().toString()
     @Volatile private var ready: Profile? = null
     private var emptyModelRecoveryAt: Long? = null
+    private var epochRefreshAt: Long? = null
 
     @Synchronized
     internal fun profile(http: OkHttpClient): Profile {
         RequestScope.ensureActive()
-        ready?.let {
-            return it
+        ready?.let { current ->
+            if (current.registrationEpoch != registrationEpoch()) {
+                val now = System.nanoTime()
+                if (epochRefreshAt?.let { now - it < EMPTY_MODEL_RECOVERY_COOLDOWN_NANOS } != true) {
+                    epochRefreshAt = now
+                    // Keep live users of the previous Profile intact; only future calls get the new identity.
+                    if (rotate(http, current)) return checkNotNull(ready)
+                }
+            }
+            return current
         }
         return toProfile(registerDevice(http)).also { ready = it }
     }
@@ -189,6 +202,7 @@ class PlaybackDeviceSession(
                 }
                 .entries
                 .joinToString("; ") { (name, value) -> "$name=$value" },
+            registrationEpoch = device.registrationEpoch,
         )
 }
 

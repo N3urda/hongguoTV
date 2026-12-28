@@ -847,6 +847,7 @@ mod tests {
             duration: 90_000,
             upstream_cursor: String::new(),
             device: Arc::new(Device {
+                registration_epoch: hongguo_provider::contract::REGISTRATION_EPOCH,
                 device_id: "123".into(),
                 install_id: "456".into(),
                 cdid: "fixture".into(),

@@ -73,11 +73,19 @@ struct StoredProfile {
     install_id: String,
     cdid: String,
     cookie: Option<String>,
+    #[serde(default = "default_registration_epoch")]
+    registration_epoch: u64,
+}
+
+fn default_registration_epoch() -> u64 {
+    // Profiles saved before epoch metadata were created by registration rules v1.
+    1
 }
 
 fn encode(device: &Device) -> anyhow::Result<Vec<u8>> {
     let profile = StoredProfile {
         version: PROFILE_VERSION,
+        registration_epoch: device.registration_epoch,
         device_id: device.device_id.clone(),
         install_id: device.install_id.clone(),
         cdid: device.cdid.clone(),
@@ -98,6 +106,7 @@ fn decode(bytes: Vec<u8>) -> anyhow::Result<Device> {
         serde_json::from_slice(&bytes).map_err(|_| anyhow::anyhow!("匿名设备档案格式无效"))?;
     anyhow::ensure!(
         stored.version == PROFILE_VERSION
+            && (1..=i64::MAX as u64).contains(&stored.registration_epoch)
             && valid_device_id(&stored.device_id)
             && valid_device_id(&stored.install_id)
             && Uuid::parse_str(&stored.cdid).is_ok_and(|id| !id.is_nil()),
@@ -124,5 +133,6 @@ fn decode(bytes: Vec<u8>) -> anyhow::Result<Device> {
         install_id: stored.install_id,
         cdid: stored.cdid,
         cookie,
+        registration_epoch: stored.registration_epoch,
     })
 }

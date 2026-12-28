@@ -12,16 +12,16 @@ use sm3::Sm3;
 use std::collections::{BTreeMap, VecDeque};
 
 const SALT: &str = "4dd4c2e6b83162090e52b3c7a6733ba41cb2462b829ab58a196b39db57177524f49baf7f08e8d68d26a72e37c1a95a2f1f05a51892aef2949732b62a38aadd58";
-pub(crate) fn hex(raw: &str) -> Vec<u8> {
+pub fn hex(raw: &str) -> Vec<u8> {
     (0..raw.len())
         .step_by(2)
         .map(|i| u8::from_str_radix(&raw[i..i + 2], 16).unwrap())
         .collect()
 }
-pub(crate) fn hex_string(raw: &[u8]) -> String {
+pub fn hex_string(raw: &[u8]) -> String {
     raw.iter().map(|b| format!("{b:02x}")).collect()
 }
-pub(crate) fn md5(raw: &[u8]) -> Vec<u8> {
+pub fn md5(raw: &[u8]) -> Vec<u8> {
     Md5::digest(raw).to_vec()
 }
 pub(crate) fn sm3(raw: &[u8]) -> Vec<u8> {
@@ -52,7 +52,7 @@ fn encrypt(raw: &[u8], key: &[u8], iv: &[u8]) -> Vec<u8> {
 fn derived(seed: &[u8]) -> Vec<u8> {
     Sha512::digest([Sha512::digest(seed).as_slice(), &hex(SALT)].concat()).to_vec()
 }
-pub(crate) fn tt_encrypt(data: &[u8], random: &[u8; 32]) -> Vec<u8> {
+pub fn tt_encrypt(data: &[u8], random: &[u8; 32]) -> Vec<u8> {
     let h = derived(random);
     [
         hex("746305100000"),
@@ -246,7 +246,7 @@ fn argus(query: &str, body: Option<&[u8]>, device: &str, ts: u64, nonce: &[u8; 1
         .concat(),
     )
 }
-pub(crate) fn headers(
+pub fn headers(
     query: &str,
     body: Option<&[u8]>,
     device: &str,

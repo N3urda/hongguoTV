@@ -15,23 +15,12 @@ pub enum UpdateRoute {
 impl UpdateRoute {
     pub fn urls(self, official_release: &Url) -> Vec<Url> {
         if official_release.scheme() != "https"
-            || official_release.host_str() != Some("github.com")
             || official_release.port().is_some()
             || !official_release.username().is_empty()
             || official_release.password().is_some()
             || official_release.query().is_some()
             || official_release.fragment().is_some()
-            || ![
-                "/N3urda/hongguoTV/releases/download/",
-                "/N3urda/hongguoTV/releases/latest/download/",
-            ]
-            .iter()
-            .any(|prefix| {
-                official_release
-                    .path()
-                    .strip_prefix(prefix)
-                    .is_some_and(|asset| !asset.is_empty())
-            })
+            || !official_file(official_release)
         {
             return Vec::new();
         }
@@ -49,9 +38,52 @@ impl UpdateRoute {
     }
 }
 
+fn official_file(url: &Url) -> bool {
+    let prefixes: &[&str] = match url.host_str() {
+        Some("github.com") => &[
+            "/N3urda/hongguoTV/releases/download/",
+            "/N3urda/hongguoTV/releases/latest/download/",
+        ],
+        Some("raw.githubusercontent.com") => &["/N3urda/hongguoTV/"],
+        _ => return false,
+    };
+    prefixes.iter().any(|prefix| {
+        url.path().strip_prefix(prefix).is_some_and(|path| {
+            !path.is_empty()
+                && (url.host_str() != Some("raw.githubusercontent.com")
+                    || (path.contains('/') && path.ends_with(".hgp")))
+        })
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn signed_provider_files_follow_selected_download_route() {
+        let url = Url::parse(
+            "https://raw.githubusercontent.com/N3urda/hongguoTV/provider-updates/stable.hgp",
+        )
+        .unwrap();
+        assert_eq!(UpdateRoute::Automatic.urls(&url).len(), 3);
+        assert_eq!(UpdateRoute::Github.urls(&url), vec![url.clone()]);
+        assert_eq!(
+            UpdateRoute::Ghfast.urls(&url)[0].as_str(),
+            format!("https://ghfast.top/{url}")
+        );
+        for bad in [
+            "https://raw.githubusercontent.com/other/repo/main/stable.hgp",
+            "https://raw.githubusercontent.com/N3urda/hongguoTV/main/file.txt",
+            "https://raw.githubusercontent.com/N3urda/hongguoTV/main/stable.hgp?x=1",
+        ] {
+            assert!(
+                UpdateRoute::Automatic
+                    .urls(&Url::parse(bad).unwrap())
+                    .is_empty()
+            );
+        }
+    }
 
     #[test]
     fn routes_only_this_projects_release_files_in_the_selected_order() {

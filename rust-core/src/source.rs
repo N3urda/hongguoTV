@@ -62,9 +62,9 @@ pub struct SelectedSource {
 
 impl Ladder {
     #[cfg(feature = "registered")]
-    pub(crate) fn registered(model: PlaybackModel) -> Self {
+    pub(crate) fn registered(variants: Vec<PlaybackVariant>) -> Self {
         Self {
-            variants: model.into_variants(),
+            variants,
             referer: None,
             scope: PlaybackScope::Full,
         }

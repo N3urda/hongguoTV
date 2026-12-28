@@ -189,7 +189,7 @@ fn medusa(signer: &Signer, context: Context<'_>, mut random: impl FnMut() -> u32
 
 impl Signer {
     /// The legacy app profile includes ts for account/content routes and omits it for playback comments.
-    pub(crate) fn sign_legacy(
+    pub fn sign_legacy(
         &self,
         mut values: BTreeMap<String, String>,
         body: Option<&[u8]>,

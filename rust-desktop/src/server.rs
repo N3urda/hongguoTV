@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 use std::{
     collections::{BTreeMap, HashMap, VecDeque},
-    net::Ipv4Addr,
+    net::{Ipv4Addr, SocketAddr},
     path::Path,
     sync::Arc,
     time::{Duration, Instant},
@@ -41,6 +41,8 @@ use crate::updates;
 
 #[path = "cloud_library.rs"]
 mod cloud_library;
+#[path = "health.rs"]
+mod health;
 
 const MAX_SESSIONS: usize = 4;
 
@@ -106,6 +108,8 @@ impl Drop for Session {
 
 #[derive(Clone)]
 struct App {
+    health: Arc<health::Health>,
+    provider: Option<Arc<hongguo_playback::provider::ProviderStore>>,
     registered: Arc<hongguo_playback::registered::RegisteredSource>,
     site: Site,
     social: Arc<Social>,
@@ -132,26 +136,183 @@ impl App {
     }
 }
 
+/// The monitor keeps one private URL across restarts and has no player/account routes.
+pub struct MonitorConfig {
+    bind: SocketAddr,
+    origin: Option<String>,
+    public_origin: Option<String>,
+}
+
+impl MonitorConfig {
+    pub fn from_env() -> Result<Self> {
+        let bind = std::env::var("HONGGUO_MONITOR_BIND")
+            .unwrap_or_else(|_| "127.0.0.1:9173".into())
+            .parse()
+            .context("HONGGUO_MONITOR_BIND 须为 IP:端口")?;
+        Self::new(bind, std::env::var("HONGGUO_MONITOR_ORIGIN").ok())?.with_public_origin(
+            std::env::var("HONGGUO_MONITOR_PUBLIC_ORIGIN")
+                .ok()
+                .filter(|origin| !origin.trim().is_empty()),
+        )
+    }
+
+    pub fn new(bind: SocketAddr, origin: Option<String>) -> Result<Self> {
+        anyhow::ensure!(bind.port() != 0, "监测服务需要固定端口");
+        anyhow::ensure!(
+            bind.ip().is_loopback() || origin.is_some(),
+            "局域网监听需要设置 HONGGUO_MONITOR_ORIGIN 为页面的完整来源地址"
+        );
+        let origin = origin
+            .map(|origin| -> Result<String> {
+                let url = reqwest::Url::parse(&origin).context("监测页面来源地址无效")?;
+                anyhow::ensure!(
+                    matches!(url.scheme(), "http" | "https")
+                        && url.host_str().is_some_and(|host| !host.contains('*')
+                            && host != "0.0.0.0"
+                            && host != "[::]")
+                        && url.username().is_empty()
+                        && url.password().is_none()
+                        && url.path() == "/"
+                        && url.query().is_none()
+                        && url.fragment().is_none(),
+                    "监测页面来源须为明确的 HTTP(S) 地址，不包含路径、账户或通配符"
+                );
+                Ok(url.origin().ascii_serialization())
+            })
+            .transpose()?;
+        Ok(Self {
+            bind,
+            origin,
+            public_origin: None,
+        })
+    }
+    pub fn with_public_origin(mut self, origin: Option<String>) -> Result<Self> {
+        self.public_origin = origin
+            .filter(|s| !s.trim().is_empty())
+            .map(|origin| -> Result<String> {
+                let url = reqwest::Url::parse(origin.trim()).context("公开状态页来源地址无效")?;
+                anyhow::ensure!(
+                    url.scheme() == "https"
+                        && url
+                            .host_str()
+                            .is_some_and(|h| !h.contains('*') && h != "0.0.0.0" && h != "[::]")
+                        && url.username().is_empty()
+                        && url.password().is_none()
+                        && url.path() == "/"
+                        && url.query().is_none()
+                        && url.fragment().is_none(),
+                    "公开状态页来源须为明确的 HTTPS 地址，不包含路径、账户或通配符"
+                );
+                let normalized = url.origin().ascii_serialization();
+                let private_authority = self
+                    .origin
+                    .as_deref()
+                    .and_then(|private| private.split_once("://").map(|(_, host)| host.to_owned()))
+                    .unwrap_or_else(|| self.bind.to_string());
+                anyhow::ensure!(
+                    normalized.split_once("://").map(|(_, host)| host)
+                        != Some(private_authority.as_str()),
+                    "公开状态页须使用不同于管理端的主机来源"
+                );
+                Ok(normalized)
+            })
+            .transpose()?;
+        Ok(self)
+    }
+}
+
+fn monitor_token(data_dir: &Path) -> Result<String> {
+    use std::io::Write;
+    std::fs::create_dir_all(data_dir)?;
+    let path = data_dir.join("monitor-token");
+    if !path.exists() {
+        let token = Uuid::new_v4().simple().to_string();
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        match options.open(&path) {
+            Ok(mut file) => {
+                file.write_all(token.as_bytes())?;
+                file.sync_all()?;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    let token = std::fs::read_to_string(&path).context("无法读取监测页面访问标识")?;
+    anyhow::ensure!(
+        token.len() == 32 && token.bytes().all(|c| c.is_ascii_hexdigit()),
+        "监测页面访问标识损坏，请恢复 monitor-token 文件"
+    );
+    Ok(token)
+}
+
 pub struct RunningServer {
     pub url: String,
     task: JoinHandle<()>,
+    stop: CancellationToken,
+    health: Arc<health::Health>,
+}
+
+impl RunningServer {
+    pub async fn shutdown(mut self) {
+        self.stop.cancel();
+        self.health.shutdown().await;
+        let _ = tokio::time::timeout(Duration::from_secs(5), &mut self.task).await;
+    }
 }
 
 impl Drop for RunningServer {
     fn drop(&mut self) {
+        self.stop.cancel();
         self.task.abort();
     }
 }
 
 pub async fn start(data_dir: &Path) -> Result<RunningServer> {
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+    start_service(data_dir, None).await
+}
+
+pub async fn start_monitor(data_dir: &Path, config: MonitorConfig) -> Result<RunningServer> {
+    start_service(data_dir, Some(config)).await
+}
+
+async fn start_service(data_dir: &Path, monitor: Option<MonitorConfig>) -> Result<RunningServer> {
+    let bind = monitor
+        .as_ref()
+        .map(|config| config.bind)
+        .unwrap_or_else(|| (Ipv4Addr::LOCALHOST, 0).into());
+    let listener = TcpListener::bind(bind)
         .await
-        .context("无法启动桌面播放服务")?;
-    let authority = listener.local_addr()?.to_string();
-    let origin = format!("http://{authority}");
-    let route = format!("/{}", Uuid::new_v4().simple());
+        .context("无法启动本地服务，请检查监听地址和端口")?;
+    let origin = monitor
+        .as_ref()
+        .and_then(|config| config.origin.clone())
+        .unwrap_or_else(|| format!("http://{}", listener.local_addr().expect("bound listener")));
+    let authority = origin
+        .split_once("://")
+        .expect("validated HTTP origin")
+        .1
+        .to_owned();
+    let token = if monitor.is_some() {
+        monitor_token(data_dir)?
+    } else {
+        Uuid::new_v4().simple().to_string()
+    };
+    let route = format!("/{token}");
     let scope = format!("{origin}{route}/");
-    let url = format!("{scope}index.html");
+    let url = format!(
+        "{scope}{}",
+        if monitor.is_some() {
+            "health.html"
+        } else {
+            "index.html"
+        }
+    );
     let sources = std::env::var_os("HONGGUO_PLAYBACK_MANIFEST")
         .map(|path| AuthorizedSources::load(Path::new(&path)))
         .transpose()?
@@ -161,14 +322,43 @@ pub async fn start(data_dir: &Path) -> Result<RunningServer> {
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     let registered =
         registered.with_profile_store(crate::vault::AnonymousProfileVault::new(data_dir));
+    let provider =
+        hongguo_playback::provider::ProviderStore::configured(&data_dir.join("playback-provider"))?
+            .map(Arc::new);
+    let registered = if let Some(provider) = &provider {
+        let updater = provider.clone();
+        let route = store.preferences()?.update_route;
+        if monitor.is_none() {
+            tokio::spawn(async move {
+                let _ = updates::stage_provider(updater, route).await;
+            });
+        }
+        registered.with_provider_store(provider.clone())
+    } else {
+        registered
+    };
     let registered = Arc::new(registered);
+    let site = Site::new().context("无法初始化官网连接")?;
+    let social = Arc::new(Social::new(registered.clone())?);
+    let health = health::Health::open(
+        data_dir,
+        site.clone(),
+        social.clone(),
+        registered.clone(),
+        authorized_media_client()?,
+        provider.clone(),
+    );
+    health.scheduler();
+    let service_health = health.clone();
     let app = App {
-        social: Arc::new(Social::new(registered.clone())?),
+        health,
+        provider,
+        social,
         discovery_cursors: Arc::default(),
         cloud: Arc::default(),
         registered,
         reservation_writes: Arc::new(Mutex::new((Uuid::nil(), HashMap::new()))),
-        site: Site::new().context("无法初始化官网连接")?,
+        site,
         store,
         account: Arc::new(Account::new(data_dir)?),
         sources: Arc::new(sources),
@@ -178,8 +368,10 @@ pub async fn start(data_dir: &Path) -> Result<RunningServer> {
         prepares: Arc::new(Semaphore::new(4)),
         update_download: Arc::new(Semaphore::new(1)),
     };
-    let account = app.account.clone();
-    tokio::spawn(async move { account.restore().await });
+    if monitor.is_none() {
+        let account = app.account.clone();
+        tokio::spawn(async move { account.restore().await });
+    }
     let routes = Router::new()
         .route(
             "/index.html",
@@ -222,15 +414,6 @@ pub async fn start(data_dir: &Path) -> Result<RunningServer> {
             get(|| async { asset("text/css; charset=utf-8", include_bytes!("../ui/style.css")) }),
         )
         .route(
-            "/logo.png",
-            get(|| async {
-                asset(
-                    "image/png",
-                    include_bytes!("../../assets/brand/logo-pixel.png"),
-                )
-            }),
-        )
-        .route(
             "/brand.png",
             get(|| async {
                 asset(
@@ -270,6 +453,7 @@ pub async fn start(data_dir: &Path) -> Result<RunningServer> {
                 }))
             }),
         )
+        .route("/api/provider", get(provider_status).post(update_provider))
         .route("/api/update", get(check_update))
         .route(
             "/api/update/download",
@@ -307,20 +491,183 @@ pub async fn start(data_dir: &Path) -> Result<RunningServer> {
         .route("/api/play/{token}/next-season", get(next_season))
         .route("/api/play/{token}/danmaku", get(danmaku))
         .route("/media/{token}", get(video))
-        .with_state(app);
-    let router = Router::new()
-        .nest(&route, routes)
-        .layer(middleware::from_fn(move |request: Request, next: Next| {
-            let authority = authority.clone();
-            let origin = origin.clone();
-            async move { guard(request, next, &authority, &origin).await }
-        }));
+        .merge(health_routes());
+    let routes = if monitor.is_some() {
+        health_routes().route("/api/app", get(|| async {
+            Json(serde_json::json!({"version": env!("CARGO_PKG_VERSION"), "project": updates::PROJECT, "monitor": true}))
+        }))
+    } else {
+        routes
+    };
+    let public_enabled = monitor.is_some();
+    let public_origin = monitor
+        .as_ref()
+        .and_then(|config| config.public_origin.clone());
+    let public_routes = public_enabled.then(|| public_status_routes().with_state(app.clone()));
+    let routes = routes.with_state(app);
+    let mut router = Router::new().nest(&route, routes);
+    if let Some(public) = public_routes {
+        router = router.merge(public);
+    }
+    let router = router.layer(middleware::from_fn(move |request: Request, next: Next| {
+        let authority = authority.clone();
+        let origin = origin.clone();
+        let public_origin = public_origin.clone();
+        async move {
+            if public_enabled
+                && (request.uri().path() == "/status"
+                    || request.uri().path().starts_with("/status/"))
+            {
+                public_status_guard(request, next, &authority, &origin, public_origin.as_deref())
+                    .await
+            } else {
+                guard(request, next, &authority, &origin).await
+            }
+        }
+    }));
+    let stop = CancellationToken::new();
+    let signal = stop.clone();
     let task = tokio::spawn(async move {
-        if axum::serve(listener, router).await.is_err() {
-            eprintln!("桌面播放服务已停止");
+        if axum::serve(listener, router)
+            .with_graceful_shutdown(signal.cancelled_owned())
+            .await
+            .is_err()
+        {
+            eprintln!("本地服务已停止");
         }
     });
-    Ok(RunningServer { url, task })
+    Ok(RunningServer {
+        url,
+        task,
+        stop,
+        health: service_health,
+    })
+}
+
+fn health_routes() -> Router<App> {
+    Router::new()
+        .route(
+            "/health.html",
+            get(|| async {
+                asset(
+                    "text/html; charset=utf-8",
+                    include_bytes!("../ui/health.html"),
+                )
+            }),
+        )
+        .route(
+            "/health.js",
+            get(|| async {
+                asset(
+                    "text/javascript; charset=utf-8",
+                    include_bytes!("../ui/health.js"),
+                )
+            }),
+        )
+        .route(
+            "/health.css",
+            get(|| async {
+                asset(
+                    "text/css; charset=utf-8",
+                    include_bytes!("../ui/health.css"),
+                )
+            }),
+        )
+        .route("/api/health", get(health::snapshot))
+        .route("/api/health/settings", post(health::settings))
+        .route(
+            "/api/health/runs",
+            post(health::start).delete(health::cancel),
+        )
+        .route("/api/health/webhook/test", post(health::webhook_test))
+        .route("/api/health/webhook/retry", post(health::webhook_retry))
+        .route(
+            "/logo.png",
+            get(|| async {
+                asset(
+                    "image/png",
+                    include_bytes!("../../assets/brand/logo-pixel.png"),
+                )
+            }),
+        )
+}
+
+fn public_status_routes() -> Router<App> {
+    Router::new()
+        .route(
+            "/status",
+            get(|| async { axum::response::Redirect::permanent("/status/") }),
+        )
+        .route(
+            "/status/",
+            get(|| async {
+                asset(
+                    "text/html; charset=utf-8",
+                    include_bytes!("../ui/status.html"),
+                )
+            }),
+        )
+        .route(
+            "/status/status.js",
+            get(|| async {
+                asset(
+                    "text/javascript; charset=utf-8",
+                    include_bytes!("../ui/status.js"),
+                )
+            }),
+        )
+        .route(
+            "/status/status.css",
+            get(|| async {
+                asset(
+                    "text/css; charset=utf-8",
+                    include_bytes!("../ui/status.css"),
+                )
+            }),
+        )
+        .route(
+            "/status/logo.png",
+            get(|| async {
+                asset(
+                    "image/png",
+                    include_bytes!("../../assets/brand/logo-pixel.png"),
+                )
+            }),
+        )
+        .route("/status/api/health", get(health::public_snapshot))
+}
+async fn public_status_guard(
+    request: Request,
+    next: Next,
+    authority: &str,
+    origin: &str,
+    public_origin: Option<&str>,
+) -> Response {
+    let host = request
+        .headers()
+        .get(header::HOST)
+        .and_then(|h| h.to_str().ok());
+    let public_authority =
+        public_origin.and_then(|value| value.split_once("://").map(|(_, authority)| authority));
+    let origin_header = request.headers().get(header::ORIGIN);
+    if (host != Some(authority) && (public_authority.is_none() || host != public_authority))
+        || origin_header.is_some_and(|value| {
+            value.as_bytes() != origin.as_bytes()
+                && public_origin.is_none_or(|public| value.as_bytes() != public.as_bytes())
+        })
+    {
+        return protected_response(StatusCode::FORBIDDEN.into_response());
+    }
+    if !matches!(*request.method(), Method::GET | Method::HEAD) {
+        return protected_response(
+            (
+                StatusCode::METHOD_NOT_ALLOWED,
+                [(header::ALLOW, "GET, HEAD")],
+            )
+                .into_response(),
+        );
+    }
+    protected_response(next.run(request).await)
 }
 
 async fn guard(request: Request, next: Next, authority: &str, origin: &str) -> Response {
@@ -335,7 +682,9 @@ async fn guard(request: Request, next: Next, authority: &str, origin: &str) -> R
     {
         return StatusCode::FORBIDDEN.into_response();
     }
-    let mut response = next.run(request).await;
+    protected_response(next.run(request).await)
+}
+fn protected_response(mut response: Response) -> Response {
     let headers = response.headers_mut();
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     headers.insert(
@@ -538,6 +887,40 @@ async fn rank(
 
 async fn preferences(State(app): State<App>) -> ApiResult<Json<Preferences>> {
     app.store.preferences().map(Json).map_err(ApiError::storage)
+}
+
+async fn provider_status(State(app): State<App>) -> ApiResult<Json<serde_json::Value>> {
+    match &app.provider {
+        Some(store) => store.status().map(|state| Json(serde_json::json!({
+            "enabled": true, "feed_configured": hongguo_playback::provider::ProviderStore::feed_url().is_some(),
+            "state": state,
+        }))).map_err(ApiError::storage),
+        None => Ok(Json(serde_json::json!({"enabled": false, "feed_configured": false, "state": null}))),
+    }
+}
+
+async fn update_provider(State(app): State<App>) -> ApiResult<Json<serde_json::Value>> {
+    let store = app
+        .provider
+        .clone()
+        .ok_or_else(|| ApiError::bad_request("此构建未配置播放规则发布公钥"))?;
+    if hongguo_playback::provider::ProviderStore::feed_url().is_none() {
+        return Err(ApiError::bad_request("此构建未配置 GitHub 规则渠道"));
+    }
+    let _permit = app
+        .update_download
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| ApiError(StatusCode::TOO_MANY_REQUESTS, "已有更新下载正在进行".into()))?;
+    let route = app
+        .store
+        .preferences()
+        .map_err(ApiError::storage)?
+        .update_route;
+    let revision = updates::stage_provider(store, route)
+        .await
+        .map_err(ApiError::upstream)?;
+    Ok(Json(serde_json::json!({"installed_revision": revision})))
 }
 
 async fn check_update(State(app): State<App>) -> ApiResult<Json<Option<updates::Update>>> {
@@ -1432,4 +1815,329 @@ async fn video(
     media::serve(&media, method, headers, cancel, permit)
         .await
         .map_err(ApiError::upstream)
+}
+
+#[cfg(test)]
+mod monitor_tests {
+    use super::*;
+
+    #[test]
+    fn lan_listener_requires_an_exact_origin_and_keeps_its_token() {
+        assert!(MonitorConfig::new("0.0.0.0:9173".parse().unwrap(), None).is_err());
+        for origin in [
+            "http://*.example.test",
+            "http://0.0.0.0:9173",
+            "https://example.test/path",
+            "https://user:pass@example.test",
+            "https://example.test/?key=a",
+        ] {
+            assert!(
+                MonitorConfig::new("0.0.0.0:9173".parse().unwrap(), Some(origin.into())).is_err()
+            );
+        }
+        let configured = MonitorConfig::new(
+            "0.0.0.0:9173".parse().unwrap(),
+            Some("http://192.168.1.10:9173/".into()),
+        )
+        .unwrap();
+        assert_eq!(
+            configured.origin.as_deref(),
+            Some("http://192.168.1.10:9173")
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let token = monitor_token(dir.path()).unwrap();
+        assert_eq!(monitor_token(dir.path()).unwrap(), token);
+        std::fs::write(dir.path().join("monitor-token"), "damaged").unwrap();
+        assert!(monitor_token(dir.path()).is_err());
+    }
+
+    #[tokio::test]
+    async fn monitor_has_a_stable_private_url_and_no_account_or_player_routes() {
+        let dir = tempfile::tempdir().unwrap();
+        let reserve = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = reserve.local_addr().unwrap();
+        drop(reserve);
+        let service = start_monitor(dir.path(), MonitorConfig::new(address, None).unwrap())
+            .await
+            .unwrap();
+        let url = service.url.clone();
+        let scope = url.strip_suffix("health.html").unwrap();
+        let http = reqwest::Client::new();
+        assert_eq!(
+            http.get(&url).send().await.unwrap().status(),
+            StatusCode::OK
+        );
+        assert_eq!(
+            http.get(format!("{scope}api/health"))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+        for path in [
+            "index.html",
+            "api/account",
+            "api/library",
+            "api/catalog",
+            "api/provider",
+        ] {
+            assert_eq!(
+                http.get(format!("{scope}{path}"))
+                    .send()
+                    .await
+                    .unwrap()
+                    .status(),
+                StatusCode::NOT_FOUND
+            );
+        }
+        assert_eq!(
+            http.post(format!("{scope}api/play"))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            http.get(&url)
+                .header("Host", "attacker.invalid")
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            http.post(format!("{scope}api/health/runs"))
+                .header("Origin", "https://attacker.invalid")
+                .header("Content-Type", "application/json")
+                .body("{}")
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            http.get(format!("http://{address}/health.html"))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::NOT_FOUND
+        );
+        service.shutdown().await;
+        let restarted = start_monitor(dir.path(), MonitorConfig::new(address, None).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(restarted.url, url);
+        restarted.shutdown().await;
+    }
+}
+
+#[cfg(test)]
+mod public_status_tests {
+    use super::*;
+    #[test]
+    fn public_origin_is_explicit_https_and_separate_from_admin_host() {
+        let config = || {
+            MonitorConfig::new(
+                "127.0.0.1:9173".parse().unwrap(),
+                Some("http://192.168.1.10:9173".into()),
+            )
+            .unwrap()
+        };
+        for bad in [
+            "http://status.example.test",
+            "https://*.example.test",
+            "https://status.example.test/status/",
+            "https://user:secret@status.example.test",
+            "https://status.example.test/?token=secret",
+            "https://192.168.1.10:9173",
+        ] {
+            assert!(
+                config().with_public_origin(Some(bad.into())).is_err(),
+                "accepted {bad}"
+            );
+        }
+        assert!(
+            MonitorConfig::new("127.0.0.1:9173".parse().unwrap(), None)
+                .unwrap()
+                .with_public_origin(Some("https://127.0.0.1:9173".into()))
+                .is_err()
+        );
+        assert!(
+            config()
+                .with_public_origin(Some(String::new()))
+                .unwrap()
+                .public_origin
+                .is_none()
+        );
+        assert_eq!(
+            config()
+                .with_public_origin(Some("https://status.example.test:9464/".into()))
+                .unwrap()
+                .public_origin
+                .as_deref(),
+            Some("https://status.example.test:9464")
+        );
+    }
+    #[tokio::test]
+    async fn public_reads_are_redacted_and_public_host_cannot_access_admin_even_with_token() {
+        let dir = tempfile::tempdir().unwrap();
+        let reserve = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = reserve.local_addr().unwrap();
+        drop(reserve);
+        let config = MonitorConfig::new(address, None)
+            .unwrap()
+            .with_public_origin(Some("https://status.example.test".into()))
+            .unwrap();
+        let service = start_monitor(dir.path(), config).await.unwrap();
+        let admin_scope = service.url.strip_suffix("health.html").unwrap();
+        let token = monitor_token(dir.path()).unwrap();
+        let http = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+        let private_settings=http.post(format!("{admin_scope}api/health/settings")).header("Origin",format!("http://{address}")).header("Content-Type","application/json").body(serde_json::json!({"enabled":false,"daily_time":"09:00","series_ids":["123"],"webhook":{"enabled":false,"url":"https://private-hook.example/secret-path?token=secret-token","headers":{"Authorization":"Bearer secret-header"}}}).to_string()).send().await.unwrap();
+        assert_eq!(private_settings.status(), StatusCode::OK);
+        let public_api = format!("http://{address}/status/api/health");
+        for public_host in [false, true] {
+            let mut request = http.get(&public_api);
+            if public_host {
+                request = request
+                    .header("Host", "status.example.test")
+                    .header("Origin", "https://status.example.test");
+            }
+            let response = request.send().await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            assert!(
+                response
+                    .headers()
+                    .get("Access-Control-Allow-Origin")
+                    .is_none()
+            );
+            let text = response.text().await.unwrap();
+            let body: serde_json::Value = serde_json::from_str(&text).unwrap();
+            for forbidden in [
+                "webhook",
+                "delivery",
+                "storage_error",
+                "Authorization",
+                "secret-",
+                "private-hook",
+                "last_webhook_test",
+                &token,
+            ] {
+                assert!(!text.contains(forbidden), "public API leaked {forbidden}");
+            }
+            assert_eq!(body["settings"]["daily_time"], "09:00");
+            assert!(body["settings"].get("series_ids").is_none());
+        }
+        let head = http
+            .head(&public_api)
+            .header("Host", "status.example.test")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(head.status(), StatusCode::OK);
+        assert!(head.bytes().await.unwrap().is_empty());
+        for asset_path in [
+            "/status/",
+            "/status/status.js",
+            "/status/status.css",
+            "/status/logo.png",
+        ] {
+            let response = http
+                .get(format!("http://{address}{asset_path}"))
+                .header("Host", "status.example.test")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let bytes = response.bytes().await.unwrap();
+            assert!(!String::from_utf8_lossy(&bytes).contains(&token));
+        }
+        for path in [
+            "api/health",
+            "api/health/settings",
+            "api/health/runs",
+            "api/health/webhook/test",
+            "api/health/webhook/retry",
+        ] {
+            for method in [
+                reqwest::Method::POST,
+                reqwest::Method::PUT,
+                reqwest::Method::DELETE,
+                reqwest::Method::OPTIONS,
+            ] {
+                let response = http
+                    .request(method, format!("http://{address}/status/{path}"))
+                    .header("Host", "status.example.test")
+                    .header("Origin", "https://status.example.test")
+                    .header("Content-Type", "application/json")
+                    .body("{}")
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
+            }
+        }
+        for path in [
+            "health.html",
+            "api/health",
+            "api/health/settings",
+            "api/health/webhook/test",
+        ] {
+            assert_eq!(
+                http.get(format!("{admin_scope}{path}"))
+                    .header("Host", "status.example.test")
+                    .send()
+                    .await
+                    .unwrap()
+                    .status(),
+                StatusCode::FORBIDDEN
+            );
+            assert_eq!(
+                http.post(format!("{admin_scope}{path}"))
+                    .header("Host", "status.example.test")
+                    .body("{}")
+                    .send()
+                    .await
+                    .unwrap()
+                    .status(),
+                StatusCode::FORBIDDEN
+            );
+        }
+        assert_eq!(
+            http.get(&public_api)
+                .header("Host", "attacker.invalid")
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            http.get(&public_api)
+                .header("Host", "status.example.test")
+                .header("Origin", "https://attacker.invalid")
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            http.get(format!("{admin_scope}api/health"))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+        service.shutdown().await;
+    }
 }

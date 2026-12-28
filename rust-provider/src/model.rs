@@ -5,13 +5,14 @@
 use std::{borrow::Cow, fmt};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use url::Url;
 
 const MAX_MODEL_BYTES: usize = 2 * 1024 * 1024;
 const MAX_VARIANTS: usize = 128;
 
-#[derive(Clone)]
+#[derive(Clone, Deserialize, Serialize)]
 pub struct PlaybackVariant {
     pub quality: u16,
     pub codec: String,
@@ -34,7 +35,8 @@ pub struct PlaybackModel {
     variants: Vec<PlaybackVariant>,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ModelError {
     TooLarge,
     InvalidResponse,
@@ -69,7 +71,7 @@ impl PlaybackModel {
         Self::from_value(&Self::response_model(bytes, episode)?)
     }
 
-    pub(crate) fn response_model(bytes: &[u8], episode: &str) -> Result<Value, ModelError> {
+    pub fn response_model(bytes: &[u8], episode: &str) -> Result<Value, ModelError> {
         if episode.is_empty() || episode.len() > 30 || !episode.bytes().all(|b| b.is_ascii_digit())
         {
             return Err(ModelError::InvalidResponse);
@@ -82,7 +84,7 @@ impl PlaybackModel {
     }
 
     #[cfg(feature = "registered")]
-    pub(crate) fn decode_tab_response(bytes: &[u8], episode: &str) -> Result<Self, ModelError> {
+    pub fn decode_tab_response(bytes: &[u8], episode: &str) -> Result<Self, ModelError> {
         let root = decode_json(bytes)?;
         check_status(&root)?;
         if root.get("Code").or_else(|| root.get("code")).is_none() {
@@ -105,7 +107,7 @@ impl PlaybackModel {
 
     /// Single-video responses must not silently select a different batch entry.
     #[cfg(feature = "registered")]
-    pub(crate) fn single_model(bytes: &[u8], episode: &str) -> Result<Value, ModelError> {
+    pub fn single_model(bytes: &[u8], episode: &str) -> Result<Value, ModelError> {
         let root = decode_json(bytes)?;
         check_status(&root)?;
         let data = root.get("data").ok_or(ModelError::InvalidResponse)?;
@@ -137,7 +139,7 @@ impl PlaybackModel {
         self.variants
     }
 
-    pub(crate) fn from_value(value: &Value) -> Result<Self, ModelError> {
+    pub fn from_value(value: &Value) -> Result<Self, ModelError> {
         let model = object_model(value)?;
         check_status(&model)?;
         let rows: Vec<_> = match &model["video_list"] {
@@ -192,7 +194,7 @@ fn decode_json(bytes: &[u8]) -> Result<Value, ModelError> {
     serde_json::from_slice(bytes).map_err(|_| ModelError::InvalidResponse)
 }
 
-pub(crate) fn check_status(value: &Value) -> Result<(), ModelError> {
+pub fn check_status(value: &Value) -> Result<(), ModelError> {
     if !value.is_object() {
         return Err(ModelError::InvalidResponse);
     }

@@ -9,19 +9,20 @@ license = "GPL-3.0-only"
 crate-type = ["rlib", "cdylib"]
 
 [features]
-android-jni = ["dep:jni", "catalog-rules"]
+android-jni = ["dep:jni", "catalog-rules", "provider-host"]
 catalog-rules = ["dep:anyhow", "dep:serde", "dep:serde_json", "dep:url"]
-models = ["dep:base64", "dep:serde_json", "dep:url"]
-registered = ["web", "dep:aes", "dep:cbc", "dep:ctr", "dep:md-5", "dep:sha2", "dep:sm3", "dep:flate2", "dep:rand", "dep:tokio", "dep:uuid"]
+models = ["dep:hongguo-provider", "dep:base64", "dep:serde_json", "dep:url"]
+registered = ["web", "provider-host", "hongguo-provider/native", "dep:aes", "dep:ctr", "dep:flate2", "dep:tokio", "dep:uuid"]
+provider-host = ["dep:hongguo-provider", "dep:serde", "dep:serde_json", "dep:url", "dep:rand", "dep:wasmi", "dep:ed25519-dalek", "dep:tempfile", "dep:rustix"]
 web = ["catalog-rules", "models", "dep:reqwest"]
 
 [dependencies]
+hongguo-provider = { path = "../rust-provider", optional = true }
+wasmi = { version = "=2.0.3", default-features = false, features = ["stable", "std", "validate", "portable-dispatch"], optional = true }
+ed25519-dalek = { version = "2.2", optional = true }
+tempfile = { version = "3.23", optional = true }
 aes = { version = "0.8", optional = true }
-cbc = { version = "0.1", features = ["alloc"], optional = true }
 ctr = { version = "0.9", optional = true }
-md-5 = { version = "0.10", optional = true }
-sha2 = { version = "0.10", optional = true }
-sm3 = { version = "0.4", optional = true }
 flate2 = { version = "1", optional = true }
 rand = { version = "0.8", optional = true }
 tokio = { version = "1", features = ["rt", "sync", "time"], optional = true }
@@ -34,11 +35,15 @@ serde = { version = "1.0", features = ["derive"], optional = true }
 serde_json = { version = "1.0", optional = true }
 url = { version = "2.5", optional = true }
 
+[target.'cfg(target_os = "android")'.dependencies]
+rustix = { version = "1.1", features = ["fs"], optional = true }
+
 [profile.release]
 lto = "thin"
 strip = true
 
 [dev-dependencies]
+wat = "=1.228.0"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util"] }
 
 [[example]]

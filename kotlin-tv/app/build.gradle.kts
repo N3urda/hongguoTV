@@ -104,6 +104,14 @@ android {
 val buildRustPlayback by tasks.registering(Exec::class) {
     inputs.files(rustCore.file("Cargo.toml"), rustCore.file("Cargo.lock"), rustCore.file("build_android.py"))
     inputs.dir(rustCore.dir("src"))
+    inputs.file(rustCore.file("provider-public-key.txt"))
+    val rustProvider = rootProject.layout.projectDirectory.dir("../rust-provider")
+    inputs.file(rustProvider.file("Cargo.toml"))
+    inputs.dir(rustProvider.dir("src"))
+    inputs.property("providerPublicKeyPresent", providers.environmentVariable("HONGGUO_PROVIDER_PUBLIC_KEY").isPresent)
+    inputs.property("providerPublicKey", providers.environmentVariable("HONGGUO_PROVIDER_PUBLIC_KEY").orElse(""))
+    inputs.property("providerFeedUrlPresent", providers.environmentVariable("HONGGUO_PROVIDER_FEED_URL").isPresent)
+    inputs.property("providerFeedUrl", providers.environmentVariable("HONGGUO_PROVIDER_FEED_URL").orElse(""))
     inputs.property("ndkVersion", ndkRevision)
     outputs.dir(rustJni)
     commandLine(

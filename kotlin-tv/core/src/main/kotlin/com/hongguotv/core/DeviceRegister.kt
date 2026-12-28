@@ -69,6 +69,7 @@ object DeviceRegister {
         val newUser: Boolean = false,
         /** `Set-Cookie` 里可直接回写的那几项（`install_id` / `ttreq` / `store-region` …）。 */
         val cookies: Map<String, String> = emptyMap(),
+        val registrationEpoch: Long = 1,
     )
 
     /**

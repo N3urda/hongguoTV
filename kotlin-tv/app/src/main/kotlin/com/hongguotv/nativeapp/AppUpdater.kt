@@ -24,6 +24,7 @@ import com.hongguotv.core.AppUpdate
 import com.hongguotv.core.AppUpdateRepository
 import com.hongguotv.core.AppUpdateRoute
 import com.hongguotv.core.AppUpdateSource
+import com.hongguotv.core.NativePlaybackProvider
 import com.hongguotv.core.UpdateFiles
 import java.io.File
 import java.io.IOException
@@ -83,10 +84,17 @@ class AppUpdater(
                 if (idle() && dialog == null && !busy && auto) {
                     val now = System.currentTimeMillis()
                     val last = preferences.getLong("last_attempt", 0)
+                    val lastProvider = preferences.getLong("last_provider_attempt", 0)
+                    val feed = NativePlaybackProvider.feed()
                     val update = available
                     when {
                         update != null && !ready && now >= retryAfter -> download()
-                        !ready && (now < last || now - last >= 6 * 60 * 60 * 1000L) -> check()
+                        feed != null && (now < lastProvider || now - lastProvider >= CHECK_INTERVAL_MS) ->
+                            work({ stageProvider(feed) }) { revision ->
+                                if (revision > 0 && available == null)
+                                    updateStatus("已下载取流更新 $revision，下一次取流生效")
+                            }
+                        !ready && (now < last || now - last >= CHECK_INTERVAL_MS) -> check(manual = false)
                     }
                 }
                 main.postDelayed(this, 15000)
@@ -275,11 +283,26 @@ class AppUpdater(
             }
     }
 
-    private fun check() {
+    private fun stageProvider(feed: String): Long {
+        preferences.edit().putLong("last_provider_attempt", System.currentTimeMillis()).apply()
+        return repository.installProvider(feed) { packageBytes ->
+            if (Thread.currentThread().isInterrupted) throw IOException("规则更新已取消")
+            NativePlaybackProvider.stage(packageBytes)
+        }
+    }
+
+    private fun check(manual: Boolean = true) {
         if (busy || !active || !idle()) return
         preferences.edit().putLong("last_attempt", System.currentTimeMillis()).apply()
         updateStatus("正在检查新版…")
-        work({ repository.latest() }) { update ->
+        work({
+            val ruleResult = runCatching {
+                if (manual) NativePlaybackProvider.feed()?.let(::stageProvider) ?: 0 else 0
+            }
+            repository.latest() to ruleResult
+        }) { (update, ruleResult) ->
+            val staged = ruleResult.getOrDefault(0L)
+            val ruleFailure = ruleResult.exceptionOrNull()?.let { "播放规则检查未完成，现有规则继续可用" }
             available =
                 update.takeIf {
                     it.newerThan(BuildConfig.VERSION_CODE.toLong(), Build.VERSION.SDK_INT)
@@ -292,13 +315,16 @@ class AppUpdater(
                             update.minSdk > Build.VERSION.SDK_INT
                     )
                         "新版需要 Android API ${update.minSdk}，当前电视继续使用本版"
+                    else if (ruleFailure != null) "应用已是最新版本 ${BuildConfig.VERSION_NAME}；$ruleFailure"
+                    else if (staged > 0) "已下载取流更新 $staged，下一次取流生效"
                     else "已是最新版本 ${BuildConfig.VERSION_NAME}"
                 )
                 preferences.edit().remove("downloaded_update").apply()
                 worker.execute { apk.delete() }
             } else {
                 updateStatus(
-                    "发现 ${update.versionName} · ${"%.1f".format(update.size/1048576.0)} MB\n${update.notes}"
+                    "发现 ${update.versionName} · ${"%.1f".format(update.size/1048576.0)} MB\n${update.notes}" +
+                        (ruleFailure?.let { "\n$it" } ?: "")
                 )
                 if (auto || dialog != null) download()
             }
@@ -400,6 +426,7 @@ class AppUpdater(
                 .put("size", update.size).put("sha256", update.sha256))
         }.toString()
 
+        private const val CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000L
         /** 常见电视/手机安装器的组件名；隐式匹配失败时按组件直达。 */
         private val INSTALLER_COMPONENTS =
             listOf(

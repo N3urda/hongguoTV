@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>源可用性 · 红果短剧</title>
+<link rel="icon" href="logo.png"><link rel="stylesheet" href="health.css">
+<script type="module" src="health.js"></script>
+</head>
+<body>
+<header class="topbar"><div class="brand"><img src="logo.png" alt="" width="30" height="30"><strong>红果短剧</strong><span>源可用性</span></div><button id="open-settings" class="quiet">检查设置</button></header>
+<main>
+<div id="notice" class="notice" role="status" hidden></div>
+<div id="storage-error" class="notice error" role="alert" hidden></div>
+<section class="overview" aria-labelledby="status-title">
+<div class="status-ring unknown" id="status-ring" aria-hidden="true"><span></span></div>
+<div class="status-copy"><h1 id="status-title">正在读取可用状态</h1><p id="status-description">连接检查服务，获取最近一次结果。</p><p id="checked-at" class="muted">尚无检查记录</p></div>
+<div class="run-actions"><button id="run">立即检查</button><button id="cancel" class="quiet" hidden>停止检查</button><span id="connection" class="muted" role="status">连接中</span></div>
+</section>
+<div class="dashboard">
+<section class="panel chain-panel" aria-labelledby="chain-title"><div class="section-heading"><h2 id="chain-title">取流链路</h2><span id="coverage" class="muted">等待首次检查</span></div><div id="chain"></div><p class="scope-note">每部抽查首集、中间集和末集，并读取一小段视频。结果反映当前样本的可用性。</p></section>
+<aside class="panel operations" aria-label="自动检查状态">
+<div><h2>每日检查</h2><p id="schedule-value" class="operation-value">—</p><p id="next" class="muted">—</p></div>
+<div><h2>结果推送</h2><p id="webhook-state" class="operation-value">未配置</p><p id="delivery-state" class="muted">在检查设置中添加 Webhook</p><button id="retry" class="text-button" hidden>重试本次推送</button></div>
+<div><h2>规则更新</h2><p class="operation-value">跟随 GitHub 最新规则</p><p id="rules" class="muted">每次检查前自动同步并验证</p></div>
+</aside>
+</div>
+<section class="panel calendar-panel" aria-labelledby="calendar-title"><div class="section-heading"><h2 id="calendar-title">最近 30 天</h2><div class="legend"><span class="healthy">可用</span><span class="degraded">异常</span><span class="unknown">待确认</span><span class="unrecorded">无记录</span></div></div><div id="calendar" class="calendar" aria-label="最近 30 天检查状态"></div><div class="calendar-labels"><span id="calendar-start"></span><span>今天</span></div><p id="calendar-summary" class="muted"></p></section>
+<section class="panel history-panel" aria-labelledby="history-title"><div class="section-heading"><h2 id="history-title">检查记录</h2><span class="muted">北京时间</span></div><p id="history-empty" class="empty">暂无记录。点击“立即检查”，建立第一份可用性报告。</p><div id="history"></div></section>
+<footer><span id="runtime">红果短剧可用性监测</span><span>记录保存在运行服务的设备上</span></footer>
+</main>
+<dialog id="settings-dialog" aria-labelledby="settings-title"><form id="settings-form">
+<div class="drawer-heading"><div><h2 id="settings-title">检查设置</h2><p class="muted">计划和通知由常驻服务执行</p></div><button id="close-settings" type="button" class="quiet" aria-label="关闭设置">关闭</button></div>
+<div class="drawer-content">
+<fieldset><legend>每日检查</legend><label class="check"><input id="enabled" type="checkbox">每天自动检查</label><label for="daily-time">检查时间 <span class="muted">北京时间 UTC+8</span></label><input id="daily-time" type="time" value="09:00" required><p class="hint">服务启动后会补做最近一次错过的检查。</p></fieldset>
+<fieldset><legend>检查范围</legend><label for="series">固定剧集编号 <span class="muted">可选</span></label><textarea id="series" rows="2" placeholder="留空时自动从真人、漫剧和 AI 剧目录抽样"></textarea><p class="hint">最多 5 部，用逗号或换行分隔。留空可持续发现目录中的新问题。</p></fieldset>
+<fieldset><legend>结果推送</legend><label class="check"><input id="webhook-enabled" type="checkbox">检查完成后推送到 Webhook</label><label for="webhook-url">Webhook 地址</label><input id="webhook-url" type="password" autocomplete="new-password" placeholder="https://…"><p id="webhook-saved" class="hint">尚未保存推送地址</p><label for="webhook-format">消息格式</label><select id="webhook-format"><option value="generic">通用 JSON</option><option value="feishu">飞书机器人</option><option value="dingtalk">钉钉机器人</option><option value="wecom">企业微信机器人</option></select><details class="advanced"><summary>请求头与移除地址</summary><label for="webhook-headers">自定义请求头 <span class="muted">JSON，可选</span></label><textarea id="webhook-headers" rows="3" spellcheck="false" placeholder='{"Authorization":"Bearer …"}'></textarea><p id="saved-headers" class="hint">留空保留已有请求头；输入 {} 清空。</p><label class="check"><input id="webhook-remove" type="checkbox">移除已保存的 Webhook 地址和请求头</label></details><button id="test-webhook" type="button" class="quiet">发送测试通知</button><p id="test-state" class="hint"></p><p class="hint">先保存设置，再发送测试。失败的结果推送会自动重试。</p></fieldset>
+<div class="rule-note"><strong>始终使用 GitHub 最新规则</strong><p class="hint">服务自动选择可用下载线路并验证规则签名。同步失败会记录异常，不会把旧规则的检查结果标为可用。</p></div>
+</div><div class="drawer-footer"><span id="settings-message" role="status" class="muted"></span><button id="save" type="submit">保存设置</button></div>
+</form></dialog>
+</body></html>

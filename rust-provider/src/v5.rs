@@ -6,11 +6,13 @@ use base64::{
     Engine,
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
 };
+#[cfg(feature = "native")]
 use rand::RngCore;
 use std::collections::BTreeMap;
 #[path = "v5_table.rs"]
 mod constants;
 use constants::{HASH_TABLE, LEGACY_SBOX, SBOX};
+#[cfg(feature = "native")]
 #[path = "legacy_signer.rs"]
 mod legacy;
 const MAGIC: &str = "2d4b4fca49750d433fb5ae2c226dcc56";
@@ -296,7 +298,7 @@ fn carrier(source: &[u8], key: &[u8], iv: &[u8], ts: u32, mobile: bool) -> Vec<u
     }
     [vec![key[31]], out].concat()
 }
-pub(crate) struct Signer {
+pub struct Signer {
     nonce: String,
     started: u64,
 }
@@ -310,33 +312,39 @@ struct MedusaEntropy {
 }
 
 impl MedusaEntropy {
-    fn generate() -> Self {
-        use rand::Rng;
-        let mut random = rand::rngs::OsRng;
+    fn from_bytes(bytes: &[u8; 24]) -> Self {
+        let word = |index: usize| u32::from_le_bytes(bytes[index..index + 4].try_into().unwrap());
         Self {
-            launch: random.gen_range(100..121),
-            pid: random.gen_range(10001..12001),
-            message: random.next_u32(),
-            nonce: random.next_u32(),
-            carrier: random.next_u32(),
+            launch: 100 + ((u64::from(word(4)) * 21) >> 32) as i64,
+            pid: 10001 + ((u64::from(word(8)) * 2000) >> 32) as i64,
+            message: word(12),
+            nonce: word(16),
+            carrier: word(20),
         }
     }
 }
 
 impl Signer {
-    pub(crate) fn new(now: u64) -> Self {
+    #[cfg(feature = "native")]
+    pub fn new(now: u64) -> Self {
         let mut random = [0u8; 18];
         rand::rngs::OsRng.fill_bytes(&mut random);
+        Self::from_seed(now, random)
+    }
+
+    pub(crate) fn from_seed(now: u64, seed: [u8; 18]) -> Self {
         Self {
-            nonce: URL_SAFE_NO_PAD.encode(random),
+            nonce: URL_SAFE_NO_PAD.encode(seed),
             started: now,
         }
     }
-    pub(crate) fn sign(
+
+    pub(crate) fn sign_with_entropy(
         &self,
         values: &[(String, String)],
         body: &[u8],
         now: u64,
+        entropy: &[u8; 24],
     ) -> Result<(String, BTreeMap<String, String>)> {
         let ts = (now / 1000) as u32;
         for offset in 0..1024 {
@@ -352,16 +360,24 @@ impl Signer {
                 continue;
             }
             let who: BTreeMap<_, _> = pairs.into_iter().collect();
-            let mut salt = [0; 4];
-            rand::rngs::OsRng.fill_bytes(&mut salt);
             return Ok((
                 query.clone(),
                 BTreeMap::from([
                     ("x-khronos".into(), ts.to_string()),
-                    ("x-helios".into(), ladon_for(ts as u64, &salt, "646637794")),
+                    (
+                        "x-helios".into(),
+                        ladon_for(ts as u64, &entropy[..4], "646637794"),
+                    ),
                     (
                         "x-medusa".into(),
-                        self.medusa(&query, body, ts, &who, now, MedusaEntropy::generate()),
+                        self.medusa(
+                            &query,
+                            body,
+                            ts,
+                            &who,
+                            now,
+                            MedusaEntropy::from_bytes(entropy),
+                        ),
                     ),
                     ("x-ss-stub".into(), hex_string(&md5(body)).to_uppercase()),
                 ]),
@@ -506,7 +522,7 @@ mod tests {
     #[test]
     fn matches_main_full_v5_envelope() {
         let fixture: serde_json::Value = serde_json::from_str(include_str!(
-            "../../kotlin-tv/core/src/test/resources/signing-v5-playback-envelope.json"
+            "../tests/fixtures/signing-v5-playback-envelope.json"
         ))
         .unwrap();
         let body = STANDARD.decode(fixture["body"].as_str().unwrap()).unwrap();

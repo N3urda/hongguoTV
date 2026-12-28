@@ -71,6 +71,11 @@ object UpdateFiles {
 
 interface AppUpdateSource : java.io.Closeable {
     fun latest(): AppUpdate
+    fun providerPackage(url: String): ByteArray? = null
+    fun installProvider(url: String, stage: (ByteArray) -> Long): Long {
+        val bytes = providerPackage(url) ?: throw IOException("取流规则不可用")
+        return stage(bytes).also { if (it < 0) throw IOException("取流规则签名或版本校验失败") }
+    }
     fun download(update: AppUpdate, file: File, progress: (Int) -> Unit)
     fun cancel()
 }
@@ -96,7 +101,7 @@ internal object UpdateDownloadSources {
             route.mirrorHost?.let { "https://$it/$origin" } ?: origin
         }
 
-    val hosts = setOf("github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com") +
+    val hosts = setOf("github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com", "raw.githubusercontent.com") +
         automaticRoutes.mapNotNull { it.mirrorHost }
 }
 
@@ -130,10 +135,16 @@ class AppUpdateRepository internal constructor(
     private fun request(url: String) = Request.Builder().url(url).header("User-Agent", "HongguoTV-Updater")
         .header("Cache-Control", "no-cache").build()
 
-    private fun <T> fromSources(origin: String, seconds: Long, action: (okhttp3.Response) -> T): T {
+    private fun <T> fromSources(
+        origin: String,
+        seconds: Long,
+        useApkRoute: Boolean = true,
+        action: (okhttp3.Response) -> T,
+    ): T {
         val ticket = generation.get()
         var failure: IOException? = null
-        for (url in UpdateDownloadSources.urls(origin, route())) {
+        val urls = if (useApkRoute) UpdateDownloadSources.urls(origin, route()) else listOf(origin)
+        for (url in urls) {
             if (Thread.currentThread().isInterrupted || generation.get() != ticket) throw IOException("下载已取消")
             val call = http.newCall(request(url))
             call.timeout().timeout(seconds, TimeUnit.SECONDS)
@@ -162,6 +173,20 @@ class AppUpdateRepository internal constructor(
             out.toByteArray()
         } ?: throw IOException("更新信息为空")
         try { AppUpdate.parse(bytes.toString(Charsets.UTF_8), sdk) } catch (_: Exception) { throw IOException("更新信息格式不正确") }
+    }
+
+    private fun providerBytes(response: okhttp3.Response): ByteArray {
+        val source = response.body?.source() ?: throw IOException("取流规则为空")
+        source.request(NativePlaybackProvider.MAX_PACKAGE_BYTES + 1L)
+        if (source.buffer.size > NativePlaybackProvider.MAX_PACKAGE_BYTES)
+            throw IOException("取流规则文件过大")
+        return source.readByteArray()
+    }
+
+    override fun providerPackage(url: String): ByteArray = fromSources(url, 12, action = ::providerBytes)
+
+    override fun installProvider(url: String, stage: (ByteArray) -> Long): Long = fromSources(url, 12) { response ->
+        stage(providerBytes(response)).also { if (it < 0) throw IOException("取流规则签名或版本校验失败") }
     }
 
     override fun download(update: AppUpdate, file: File, progress: (Int) -> Unit) {

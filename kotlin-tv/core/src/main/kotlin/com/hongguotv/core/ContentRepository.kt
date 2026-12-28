@@ -916,6 +916,8 @@ constructor(
         RequestScope.withDeadline(System.nanoTime() + TimeUnit.SECONDS.toNanos(if (speculative) 2 else 8)) {
             val profile = if (speculative) playbackSession.existing()
                 ?: throw IOException("播放设备尚未就绪") else playbackSession.profile(http)
+            NativePlaybackProvider.ladder(id, profile, http, speculative, onPrimaryEmpty)
+                ?.let { return@withDeadline it }
             val pinnedHost = PlaybackRoutePreference.host()
             val pinnedRoute = pinnedHost?.let { PlaybackRoutes.Route(single = false, host = it) }
             fun read(identity: PlaybackDeviceSession.Profile): StreamLadder = try {

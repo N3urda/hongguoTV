@@ -121,6 +121,40 @@ class AppUpdatesTest {
         }
     }
 
+    @Test fun providerChannelUsesItsOwnUrlAndBoundsTheArtifact() {
+        val channel = "https://raw.githubusercontent.com/N3urda/hongguoTV/provider-updates/stable.hgp"
+        repository(route = { AppUpdateRoute.GHFAST }) { url ->
+            assertEquals("https://ghfast.top/$channel", url)
+            bytes
+        }.use { assertArrayEquals(bytes, it.providerPackage(channel)) }
+        repository { ByteArray(NativePlaybackProvider.MAX_PACKAGE_BYTES + 1) }.use {
+            assertThrows(IOException::class.java) { it.providerPackage(channel) }
+        }
+    }
+
+    @Test fun providerChannelFallsBackAfterDirectFailure() {
+        val channel = "https://raw.githubusercontent.com/N3urda/hongguoTV/provider-updates/stable.hgp"
+        val urls = mutableListOf<String>()
+        repository { url ->
+            urls += url
+            if (url == channel) throw IOException("offline")
+            bytes
+        }.use { assertArrayEquals(bytes, it.providerPackage(channel)) }
+        assertEquals(listOf(channel, "https://ghfast.top/$channel"), urls)
+    }
+
+    @Test fun invalidRulePackageTriesNextRouteAndDoesNotReportLatest() {
+        val channel = "https://raw.githubusercontent.com/N3urda/hongguoTV/provider-updates/stable.hgp"
+        val urls = mutableListOf<String>()
+        repository { url -> urls += url; if (url == channel) byteArrayOf(0) else bytes }.use { source ->
+            assertEquals(42L, source.installProvider(channel) { if (it.contentEquals(bytes)) 42 else -1 })
+        }
+        assertEquals(listOf(channel, "https://ghfast.top/$channel"), urls)
+        repository(route = { AppUpdateRoute.GITHUB }) { byteArrayOf(0) }.use { source ->
+            assertThrows(IOException::class.java) { source.installProvider(channel) { -1 } }
+        }
+    }
+
     @Test fun failedManualRouteDoesNotStartFallback() {
         val urls = mutableListOf<String>()
         repository(route = { AppUpdateRoute.GHFAST }) { url ->

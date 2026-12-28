@@ -42,25 +42,82 @@ fn run() -> Result<()> {
         return Ok(());
     }
     if matches!(args.first().map(String::as_str), Some("--help" | "-h")) {
-        println!("hongguo-desktop [--serve | --version]\n--serve  仅启动本机服务，用于开发和验证");
+        println!(
+            "hongguo-desktop [--serve | --monitor | --version | --install-provider PATH | --provider-status]\n--serve  临时本机桌面服务\n--monitor  独立取流健康监测服务，默认 127.0.0.1:9173\n监测配置：HONGGUO_MONITOR_DATA_DIR、HONGGUO_MONITOR_BIND、HONGGUO_MONITOR_ORIGIN"
+        );
+        return Ok(());
+    }
+    let data_dir = library::data_directory()?;
+    let provider_dir = data_dir.join("playback-provider");
+    if let [command, package] = args.as_slice()
+        && command == "--install-provider"
+    {
+        let store = hongguo_playback::provider::ProviderStore::configured(&provider_dir)?
+            .context("此构建没有配置取流插件发布公钥")?;
+        match store.install_file(package.as_ref())? {
+            Some(revision) => println!("已保存取流规则 {revision}，下一次取流时生效"),
+            None => println!("取流插件版本已处理"),
+        }
+        return Ok(());
+    }
+    if args.as_slice() == ["--provider-status"] {
+        let revision = hongguo_playback::provider::ProviderStore::configured(&provider_dir)?
+            .and_then(|store| store.active())
+            .map(|plugin| plugin.revision());
+        match revision {
+            Some(revision) => println!("取流插件 {revision}"),
+            None => println!("使用内置取流"),
+        }
         return Ok(());
     }
     let serve = args.as_slice() == ["--serve"];
-    anyhow::ensure!(serve || args.is_empty(), "未知参数，请使用 --help");
+    let monitor = args.as_slice() == ["--monitor"];
+    anyhow::ensure!(
+        serve || monitor || args.is_empty(),
+        "未知参数，请使用 --help"
+    );
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
         .context("无法启动异步运行时")?;
-    let server = runtime.block_on(server::start(&library::data_directory()?))?;
-    if serve {
+    let server = if monitor {
+        let directory = std::env::var_os("HONGGUO_MONITOR_DATA_DIR")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| data_dir.join("monitor"));
+        runtime.block_on(server::start_monitor(
+            &directory,
+            server::MonitorConfig::from_env()?,
+        ))?
+    } else {
+        runtime.block_on(server::start(&data_dir))?
+    };
+    if serve || monitor {
         println!("{}", server.url);
-        runtime
-            .block_on(tokio::signal::ctrl_c())
-            .context("等待退出信号失败")?;
+        runtime.block_on(async {
+            wait_for_shutdown().await?;
+            server.shutdown().await;
+            Ok::<_, anyhow::Error>(())
+        })?;
     } else {
         desktop(runtime, server)?;
     }
     Ok(())
+}
+
+async fn wait_for_shutdown() -> Result<()> {
+    #[cfg(unix)]
+    {
+        let mut terminate =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+        tokio::select! {
+            result = tokio::signal::ctrl_c() => result.context("等待退出信号失败"),
+            _ = terminate.recv() => Ok(()),
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        tokio::signal::ctrl_c().await.context("等待退出信号失败")
+    }
 }
 
 #[cfg(all(feature = "desktop", any(target_os = "windows", target_os = "macos")))]
@@ -133,5 +190,5 @@ fn open_external(url: &str) {
 
 #[cfg(not(all(feature = "desktop", any(target_os = "windows", target_os = "macos"))))]
 fn desktop(_runtime: tokio::runtime::Runtime, _server: server::RunningServer) -> Result<()> {
-    anyhow::bail!("当前构建仅支持 --serve，桌面窗口需要 macOS 或 Windows")
+    anyhow::bail!("当前构建仅支持 --serve 或 --monitor，桌面窗口需要 macOS 或 Windows")
 }

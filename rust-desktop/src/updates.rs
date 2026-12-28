@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-only
 use anyhow::{Context, Result, ensure};
-use hongguo_playback::update_routes::UpdateRoute;
+use hongguo_playback::{
+    provider::{MAX_PACKAGE_BYTES, ProviderStore},
+    update_routes::UpdateRoute,
+};
 use reqwest::{Client, Url};
 use semver::Version;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 use tokio::io::{AsyncSeekExt, AsyncWriteExt};
 
 use crate::catalog::read_limited;
@@ -66,6 +69,82 @@ pub(crate) async fn check(client: &Client) -> Result<Option<Update>> {
         &Version::parse(VERSION)?,
         platform_assets(),
     ))
+}
+
+pub(crate) async fn stage_provider(
+    store: Arc<ProviderStore>,
+    route: UpdateRoute,
+) -> Result<Option<u64>> {
+    let Some(url) = ProviderStore::feed_url() else {
+        return Ok(None);
+    };
+    let client = Client::builder()
+        .https_only(true)
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(12))
+        .user_agent("HongguoTV-Updater")
+        .build()?;
+    for url in route.urls(&Url::parse(url)?) {
+        let attempt = async {
+            let response = client
+                .get(url)
+                .header("Cache-Control", "no-cache")
+                .send()
+                .await?
+                .error_for_status()?;
+            let package = read_limited(response, MAX_PACKAGE_BYTES).await?;
+            let store = store.clone();
+            tokio::task::spawn_blocking(move || store.install(&package)).await?
+        }
+        .await;
+        if attempt.is_ok() {
+            return attempt;
+        }
+    }
+    anyhow::bail!("规则更新未成功，请切换下载线路后重试；现有规则继续可用")
+}
+
+/// Availability checks always refresh the official channel, independent of playback settings.
+/// A failed download, rejected rule or older channel file is not a healthy cached-rule check.
+pub(crate) async fn sync_latest_provider(store: Arc<ProviderStore>) -> Result<u64> {
+    let feed = ProviderStore::feed_url().context("当前构建没有可用的 GitHub 规则渠道")?;
+    let urls = UpdateRoute::Automatic.urls(&Url::parse(feed)?);
+    ensure!(!urls.is_empty(), "GitHub 规则渠道地址无效");
+    let client = Client::builder()
+        .https_only(true)
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(12))
+        .user_agent("HongguoTV-Health")
+        .build()?;
+    sync_latest_provider_from(&client, urls, move |bytes| store.install_latest(&bytes)).await
+}
+
+async fn sync_latest_provider_from<F>(client: &Client, urls: Vec<Url>, install: F) -> Result<u64>
+where
+    F: Fn(Vec<u8>) -> Result<u64> + Clone + Send + 'static,
+{
+    let mut failure = None;
+    for url in urls {
+        let attempt = async {
+            let response = client
+                .get(url)
+                .header("Cache-Control", "no-cache, no-store")
+                .header("Pragma", "no-cache")
+                .send()
+                .await?
+                .error_for_status()?;
+            let package = read_limited(response, MAX_PACKAGE_BYTES).await?;
+            let install = install.clone();
+            tokio::task::spawn_blocking(move || install(package)).await?
+        }
+        .await;
+        match attempt {
+            Ok(revision) => return Ok(revision),
+            Err(error) => failure = Some(error),
+        }
+    }
+    Err(failure.unwrap_or_else(|| anyhow::anyhow!("GitHub 规则渠道没有可用地址")))
+        .context("无法同步 GitHub 当前规则，本次可用性检查未开始")
 }
 
 fn platform_assets() -> &'static [&'static str] {
@@ -350,5 +429,82 @@ mod tests {
         ] {
             assert!(!is_local_download(&format!("{scope}{path}"), scope));
         }
+    }
+    async fn rule_server(replies: Vec<(u16, &'static [u8])>) -> (Url, tokio::task::JoinHandle<()>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = Url::parse(&format!(
+            "http://{}/stable.hgp",
+            listener.local_addr().unwrap()
+        ))
+        .unwrap();
+        let server = tokio::spawn(async move {
+            for (status, body) in replies {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut headers = Vec::new();
+                while !headers.ends_with(b"\r\n\r\n") {
+                    headers.push(socket.read_u8().await.unwrap());
+                    assert!(headers.len() < 8192);
+                }
+                let headers = String::from_utf8(headers).unwrap().to_ascii_lowercase();
+                assert!(headers.contains("cache-control: no-cache, no-store"));
+                assert!(headers.contains("pragma: no-cache"));
+                socket.write_all(format!("HTTP/1.1 {status} Fixture\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",body.len()).as_bytes()).await.unwrap();
+                socket.write_all(body).await.unwrap();
+            }
+        });
+        (url, server)
+    }
+
+    #[tokio::test]
+    async fn health_sync_downloads_every_run_and_retries_transport_and_validation_failures() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let (url, server) = rule_server(vec![
+            (503, b"unavailable"),
+            (200, b"rejected"),
+            (200, b"current"),
+            (200, b"current"),
+        ])
+        .await;
+        let client = Client::builder().no_proxy().build().unwrap();
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let count = attempts.clone();
+        let install = move |bytes: Vec<u8>| -> Result<u64> {
+            count.fetch_add(1, Ordering::SeqCst);
+            ensure!(bytes == b"current", "signed rule rejected");
+            Ok(42)
+        };
+        assert_eq!(
+            sync_latest_provider_from(
+                &client,
+                vec![url.clone(), url.clone(), url.clone()],
+                install.clone()
+            )
+            .await
+            .unwrap(),
+            42
+        );
+        assert_eq!(
+            sync_latest_provider_from(&client, vec![url], install)
+                .await
+                .unwrap(),
+            42
+        );
+        assert_eq!(attempts.load(Ordering::SeqCst), 3);
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn health_sync_reports_failure_when_every_current_channel_candidate_is_rejected() {
+        let (url, server) = rule_server(vec![(200, b"stale"), (200, b"rejected")]).await;
+        let client = Client::builder().no_proxy().build().unwrap();
+        let error =
+            sync_latest_provider_from(&client, vec![url.clone(), url], |_| -> Result<u64> {
+                anyhow::bail!("current signed revision was rejected")
+            })
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("本次可用性检查未开始"));
+        server.await.unwrap();
     }
 }

@@ -4,24 +4,39 @@ package com.hongguotv.nativeapp
 import android.app.Activity
 import android.app.Instrumentation
 import android.content.Intent
+import android.graphics.SurfaceTexture
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.Surface
 import android.view.View
 import android.widget.SeekBar
 import android.widget.TextView
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
+import com.hongguotv.core.AppUpdateRepository
+import com.hongguotv.core.AppUpdateRoute
 import com.hongguotv.core.ContentRepository
 import com.hongguotv.core.Detail
+import com.hongguotv.core.DeviceRegister
+import com.hongguotv.core.NativePlaybackProvider
+import com.hongguotv.core.PlaybackDeviceSession
 import com.hongguotv.core.DiscoverySelection
 import com.hongguotv.core.Rendition
+import com.hongguotv.core.RemoteVideo
 import com.hongguotv.core.ResumePlayback
 import com.hongguotv.core.ResumeTarget
 import com.hongguotv.core.RustPlaybackCore
 import com.hongguotv.core.StreamLadder
 import com.hongguotv.core.TimedComments
+import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Response
@@ -34,6 +49,9 @@ class LivePlaybackInstrumentation : Instrumentation() {
     private var audioProbeArgs: Bundle? = null
     private var issue102Samples = false
     private var suite = "live"
+    private var providerDownloadRoute = AppUpdateRoute.GITHUB
+    private var providerRevision = 0L
+    private var expectedProvider = 0L
     private var catalogSample: Triple<String, String, Long>? = null
 
     private var issue144Samples = false
@@ -60,6 +78,9 @@ class LivePlaybackInstrumentation : Instrumentation() {
         hevcRecovery = arguments?.getString("hevcRecovery") == "true"
         softwareOverload = arguments?.getString("softwareOverload") == "true"
         suite = arguments?.getString("suite") ?: "live"
+        providerRevision = arguments?.getString("provider_revision")?.toLongOrNull() ?: 0L
+        providerDownloadRoute = AppUpdateRoute.fromPreference(arguments?.getString("provider_route") ?: "GITHUB")
+        expectedProvider = arguments?.getString("provider_expected")?.toLongOrNull() ?: providerRevision
         val series = arguments?.getString("series")
         val episode = arguments?.getString("episode")
         val duration = arguments?.getString("duration_ms")?.toLongOrNull()
@@ -109,6 +130,159 @@ class LivePlaybackInstrumentation : Instrumentation() {
         check(!timed.getBoolean("hasMore") && timed.getLong("nextMS") == 90000L)
     }
 
+    private fun checkProviderDownload() {
+        check(RustPlaybackCore.providerEnabled())
+        val isolated = File(targetContext.filesDir, "provider-download-" + java.util.UUID.randomUUID())
+        try {
+            NativePlaybackProvider.configure(isolated)
+            val feed = checkNotNull(NativePlaybackProvider.feed()) { "Official rules feed is not configured" }
+            val revision = AppUpdateRepository(Build.VERSION.SDK_INT) { providerDownloadRoute }.use {
+                it.installProvider(feed, NativePlaybackProvider::stage)
+            }
+            check(revision == providerRevision) { "Downloaded revision $revision differs from expected $providerRevision" }
+            check(RustPlaybackCore.providerRevision(File(isolated, "playback-provider").absolutePath) == providerRevision) {
+                "Downloaded rules did not become active"
+            }
+            sendStatus(0, Bundle().apply { putString("stream", "PASS: official rules download, signature and activation via ${providerDownloadRoute.label}\n") })
+        } finally {
+            NativePlaybackProvider.configure(targetContext.filesDir)
+            isolated.deleteRecursively()
+        }
+    }
+
+    private fun checkProvider() {
+        check(RustPlaybackCore.providerEnabled()) { "Use an APK with the fixture signing public key" }
+        NativePlaybackProvider.configure(targetContext.filesDir)
+        val path = File(targetContext.filesDir, "playback-provider").absolutePath
+        val selected = RustPlaybackCore.providerRevision(path)
+        if (suite == "provider-stage") {
+            val fixture = File(targetContext.filesDir, "provider-fixture.hgp")
+            check(fixture.length() in 1L..NativePlaybackProvider.MAX_PACKAGE_BYTES.toLong())
+            val staged = NativePlaybackProvider.stage(fixture.readBytes())
+            check(staged == providerRevision) { "Expected staged provider $providerRevision, got $staged" }
+            check(RustPlaybackCore.providerRevision(path) == staged) { "Staged provider must activate for the next acquisition" }
+            return
+        }
+        check(selected == providerRevision) { "Expected loaded provider $providerRevision, got $selected" }
+        val device = PlaybackDeviceSession()
+        var registrations = 0
+        var requests = 0
+        var episode = "123"
+        val video = if (suite == "provider-play") {
+            val fixture = File(targetContext.filesDir, "provider-clip.mp4")
+            check(fixture.length() in 1L..4 * 1024 * 1024L)
+            fixture.readBytes()
+        } else null
+        val http = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            if (request.url.host == "media.example") {
+                val media = checkNotNull(video)
+                val range = checkNotNull(Regex("bytes=(\\d+)-(\\d+)").matchEntire(request.header("Range").orEmpty()))
+                val start = range.groupValues[1].toInt()
+                val end = minOf(range.groupValues[2].toInt(), media.lastIndex)
+                check(start in 0..end)
+                return@addInterceptor Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
+                    .code(206).message("Partial Content")
+                    .header("Content-Range", "bytes $start-$end/${media.size}")
+                    .body(media.copyOfRange(start, end + 1).toResponseBody()).build()
+            }
+            if (request.url.encodedPath == "/service/2/device_register/") {
+                registrations++
+                check(request.url.host == "log5-applog-lf.fqnovel.com")
+                check(request.header("Cookie") == null && request.header("Authorization") == null)
+                val encrypted = okio.Buffer().also { request.body!!.writeTo(it) }.readByteArray()
+                check(encrypted.size > 128 && encrypted[0] == 0x74.toByte() && encrypted[1] == 0x63.toByte()) {
+                    "Registration rule must emit a ttEncrypt payload"
+                }
+                return@addInterceptor Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
+                    .code(200).message("OK")
+                    .body("""{"device_id":321,"install_id":654}""".toResponseBody()).build()
+            }
+            requests++
+            check(request.url.host == "reading.snssdk.com")
+            check(request.header("Cookie") == null && request.header("Authorization") == null)
+            check(!request.header("x-medusa").isNullOrEmpty())
+            val fixture = """{"code":0,"data":{"1004":{"$episode":{"video_model":{"video_list":[{"main_url":"https://media.example/$episode.mp4","codec_type":"h264","vwidth":720,"vheight":1280}]}}}}}"""
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200)
+                .message("OK").body(fixture.toResponseBody()).build()
+        }.build()
+        val repository = ContentRepository(http, playbackSession = device)
+        if (video != null) {
+            verifyProviderPlayback { next ->
+                episode = next
+                val stream = repository.streamLadderWithCompatibility(next).renditions.single()
+                check(stream.quality == 720 && stream.url.endsWith("/$next.mp4"))
+                RemoteVideo(http, stream.toStreamInfo()).prepare(16 * 1024)
+            }
+            check(requests == 2) { "Expected one model request per episode" }
+        } else {
+            check(repository.streamLadderWithCompatibility("123").renditions.single().quality == 720)
+            check(requests == 1) { "Provider fallback must not duplicate a model request" }
+        }
+        check(registrations == 1) { "Expected one registration shared across model requests" }
+        check(RustPlaybackCore.providerRevision(path) == expectedProvider)
+    }
+
+    private fun verifyProviderPlayback(resolve: (String) -> RemoteVideo) {
+        lateinit var player: ExoPlayer
+        lateinit var texture: SurfaceTexture
+        lateinit var surface: Surface
+        runOnMainSync {
+            texture = SurfaceTexture(0)
+            surface = Surface(texture)
+            player = ExoPlayer.Builder(targetContext).build()
+            player.setVideoSurface(surface)
+        }
+        try {
+            for (episode in listOf("123", "124")) resolve(episode).use { video ->
+                val firstFrame = CountDownLatch(1)
+                val failure = AtomicReference<PlaybackException?>()
+                val listener = object : Player.Listener {
+                    override fun onRenderedFirstFrame() {
+                        if (player.currentMediaItem?.mediaId == episode) firstFrame.countDown()
+                    }
+                    override fun onPlayerError(error: PlaybackException) {
+                        failure.set(error)
+                        firstFrame.countDown()
+                    }
+                }
+                try {
+                    runOnMainSync {
+                        player.addListener(listener)
+                        val item = MediaItem.Builder()
+                            .setUri(video.info.url).setMediaId(episode).build()
+                        player.setMediaSource(playbackSourceFactory { VideoDataSource(video) }.createMediaSource(item))
+                        player.prepare()
+                        player.play()
+                    }
+                    check(firstFrame.await(15, TimeUnit.SECONDS)) { "No first frame for $episode" }
+                    check(failure.get() == null) { "Decoder error for $episode" }
+                    if (episode == "123") {
+                        runOnMainSync { player.seekTo(3500) }
+                        val deadline = SystemClock.elapsedRealtime() + 8000
+                        var playingAfterSeek = false
+                        while (!playingAfterSeek && SystemClock.elapsedRealtime() < deadline) {
+                            runOnMainSync { playingAfterSeek = player.isPlaying && player.currentPosition >= 3650 }
+                            if (!playingAfterSeek) SystemClock.sleep(50)
+                        }
+                        check(playingAfterSeek) { "Playback did not resume after seek" }
+                    }
+                } finally {
+                    runOnMainSync {
+                        player.removeListener(listener)
+                        player.stop()
+                    }
+                }
+            }
+        } finally {
+            runOnMainSync {
+                player.release()
+                surface.release()
+                texture.release()
+            }
+        }
+    }
+
     override fun onStart() {
         updateArgs?.let { UpdateAcceptance.run(this, it); return }
         audioProbeArgs?.let { AudioPlaybackAcceptance.run(this, it); return }
@@ -123,8 +297,23 @@ class LivePlaybackInstrumentation : Instrumentation() {
         var activity: MainActivity? = null
         try {
             check(targetContext.packageName.endsWith(".debug")) { "Use isolated debug app" }
+            if (suite in setOf("provider-stage", "provider-resolve", "provider-play", "provider-download")) {
+                if (suite == "provider-download") checkProviderDownload() else checkProvider()
+                result.putString("stream", "PASS: $suite on Android API ${Build.VERSION.SDK_INT} (${Build.SUPPORTED_ABIS.first()})\n")
+                finish(Activity.RESULT_OK, result)
+                return
+            }
             check(suite in setOf("live", "rust", "catalog")) { "Unknown instrumentation suite" }
             verifyRustCore()
+            fun assertProviderActive() {
+                if (providerRevision <= 0) return
+                NativePlaybackProvider.configure(targetContext.filesDir)
+                val path = File(targetContext.filesDir, "playback-provider").absolutePath
+                check(RustPlaybackCore.providerRevision(path) == providerRevision) {
+                    "Live verification must keep the requested signed provider active"
+                }
+            }
+            assertProviderActive()
             if (suite == "catalog") {
                 val (series, episode, duration) = checkNotNull(catalogSample) { "Provide series, episode and duration_ms" }
                 val repo = ContentRepository()
@@ -275,7 +464,7 @@ class LivePlaybackInstrumentation : Instrumentation() {
                 lateinit var to: Pair<Float, Float>
                 runOnMainSync {
                     check(field("panel").getBoolean(current)) { "Tap did not open playback controls" }
-                    val bar = field("progressBar").get(current) as SeekBar
+                    val bar = field("touchSeekBar").get(current) as SeekBar
                     check(bar.isShown)
                     from = point(bar, .2f, .5f)
                     to = point(bar, .55f, .5f)
@@ -357,6 +546,7 @@ class LivePlaybackInstrumentation : Instrumentation() {
             start(second, 1)
             val later = repo.detail("7663491547907755033")
             for (index in listOf(53, 54, 69)) start(later, index)
+            assertProviderActive()
             result.putString("stream", "PASS: seven real episodes, rendered frames, seek, pause/resume and episode switching\n")
             runOnMainSync { current.finish() }
             finish(Activity.RESULT_OK, result)

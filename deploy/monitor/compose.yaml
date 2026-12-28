@@ -1,0 +1,33 @@
+services:
+  hongguo-monitor:
+    image: hongguo-monitor:local
+    build:
+      context: ../..
+      dockerfile: deploy/monitor/Dockerfile
+    container_name: hongguo-monitor
+    restart: unless-stopped
+    init: true
+    user: "${MONITOR_UID:-65532}:${MONITOR_GID:-65532}"
+    ports:
+      - "${MONITOR_HOST_IP:?Set the NAS LAN IP}:${MONITOR_PORT:-9173}:9173"
+    environment:
+      HONGGUO_MONITOR_DATA_DIR: /data
+      HONGGUO_RUST_DATA_DIR: /data
+      HONGGUO_MONITOR_BIND: 0.0.0.0:9173
+      HONGGUO_MONITOR_ORIGIN: "${MONITOR_ORIGIN:?Set the exact browser origin, e.g. http://192.168.1.10:9173}"
+      HONGGUO_MONITOR_PUBLIC_ORIGIN: "${MONITOR_PUBLIC_ORIGIN:-}"
+    volumes:
+      - "${MONITOR_DATA_DIR:?Set an absolute SSD directory}:/data"
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    stop_grace_period: 20s
+    logging:
+      driver: json-file
+      options:
+        max-size: 5m
+        max-file: "2"

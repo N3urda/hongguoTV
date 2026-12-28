@@ -1,6 +1,6 @@
 # Hongguo playback core
 
-Rust 公共播放层。`registered` feature 将 main 的匿名设备注册、取流签名、地址/密钥解析和视频分段解密移植到 core；桌面端已直接调用。
+Rust 公共播放层。`registered` feature 提供匿名设备注册、会话管理和媒体读取。取流请求、签名和模型解析由仓库里的 [独立取流插件](../rust-provider/README.md) 提供。桌面内置的实现与 Wasm 插件使用同一份 Rust 源码。
 
 ## 接口和分工
 

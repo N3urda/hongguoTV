@@ -28,7 +28,9 @@ export function settingsPage(signal, ui) {
     choices[index][2](panel, section.signal, ui);
   }
   signal.addEventListener("abort", () => section?.abort(), { once: true });
-  navigation.append(...buttons);
+  const health = node("a", "settings-nav-item", "取流健康检查");
+  health.href = "health.html";
+  navigation.append(...buttons, health);
   layout.append(navigation, panel);
   select(Math.max(0, choices.findIndex(([key]) => key === ui.initialTab)));
   return layout;
@@ -70,7 +72,7 @@ function updatePanel(panel, signal, ui) {
       route.disabled = false;
     }
   });
-  line.append(node("span", "", "安装包下载线路"), route);
+  line.append(node("span", "", "安装包与播放规则下载线路"), route);
   const check = button("检查更新", async () => {
     check.disabled = true;
     notice.textContent = "正在检查…";

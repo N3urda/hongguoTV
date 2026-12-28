@@ -741,6 +741,7 @@ class MainActivity : Activity() {
             startupApplied = true
             restoreInterfaceScaleFocus = true
         }
+        NativePlaybackProvider.configure(filesDir)
         TvStyle.load(this)
         ContentRepository.deviceStore = PreferencesPlayerDeviceStore(
             getSharedPreferences("native-player-device", MODE_PRIVATE)

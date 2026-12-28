@@ -5,6 +5,7 @@ on:
     branches: [main, codex/rust-desktop]
     paths:
       - 'rust-core/**'
+      - 'rust-provider/**'
       - 'rust-desktop/**'
       - '.github/workflows/rust-desktop.yml'
       - 'assets/brand/logo-pixel.png'
@@ -12,6 +13,7 @@ on:
   pull_request:
     paths:
       - 'rust-core/**'
+      - 'rust-provider/**'
       - 'rust-desktop/**'
       - '.github/workflows/rust-desktop.yml'
       - 'assets/brand/logo-pixel.png'
@@ -31,6 +33,11 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
+      - run: rustup target add --toolchain stable wasm32-unknown-unknown
+      - run: cargo +stable fmt --manifest-path ../rust-provider/Cargo.toml --check
+      - run: cargo +stable test --manifest-path ../rust-provider/Cargo.toml --locked --all-features
+      - run: cargo +stable build --manifest-path ../rust-provider/Cargo.toml --locked --release --target wasm32-unknown-unknown --features guest
+      - run: cargo +stable test --manifest-path ../rust-core/Cargo.toml --locked --all-features provider::tests::compiled_wasm -- --ignored
       - run: cargo +stable fmt --manifest-path ../rust-core/Cargo.toml --check
       - run: cargo +stable clippy --manifest-path ../rust-core/Cargo.toml --locked --all-targets --all-features -- -D warnings
       - run: cargo +stable test --manifest-path ../rust-core/Cargo.toml --locked --all-features

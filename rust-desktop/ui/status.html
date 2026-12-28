@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="description" content="红果短剧源可用性：查看最新取流结果、服务环节及历史检查记录。">
+<title>红果短剧 · 服务状态</title>
+<link rel="icon" href="logo.png"><link rel="stylesheet" href="status.css"><script type="module" src="status.js"></script>
+</head>
+<body>
+<header><div class="brand"><img src="logo.png" width="32" height="32" alt=""><strong>红果短剧</strong><span>服务状态</span></div><span id="connection" class="connection" role="status">正在连接</span></header>
+<main>
+<section id="overview" class="overview unknown" aria-labelledby="status-title"><span class="status-symbol" id="status-symbol" aria-hidden="true">—</span><div><h1 id="status-title">正在获取服务状态</h1><p id="status-description">读取最近一次可用性检查结果。</p></div><span id="checking" class="checking" hidden>检查进行中</span></section>
+<div class="check-meta"><span id="checked-at">尚无检查记录</span><span id="next">每日自动检查</span></div>
+<section class="panel" aria-labelledby="chain-title"><div class="section-heading"><h2 id="chain-title">服务可用性</h2><span id="coverage" class="muted">等待检查</span></div><div id="chain"></div><div class="scope-note"><span>检查真实剧集的首集、中间集和末集，验证注册、取流和视频片段读取。</span><span id="rules">每轮使用 GitHub 最新签名规则</span></div></section>
+<section class="panel" aria-labelledby="calendar-title"><div class="section-heading"><h2 id="calendar-title">最近 30 天</h2><div class="legend"><span class="healthy">可用</span><span class="degraded">异常</span><span class="unknown">待确认</span><span class="unrecorded">无记录</span></div></div><div id="calendar" class="calendar" aria-label="选择日期查看检查记录"></div><div class="calendar-labels"><span id="calendar-start"></span><span>今天</span></div><p id="calendar-summary" class="muted calendar-summary"></p></section>
+<section class="panel" aria-labelledby="history-title"><div class="section-heading"><h2 id="history-title">检查记录</h2><div class="history-filter"><button id="clear-date" class="text-button" hidden>查看所有日期</button><span class="muted">北京时间</span></div></div><p id="history-empty" class="empty">尚无检查记录，首次自动检查完成后会在这里显示。</p><div id="history"></div><button id="more" class="more" hidden>查看更多记录</button></section>
+<footer><span>红果短剧可用性监测</span><span>结果代表抽样时的源状态，不代表全库持续在线率</span></footer>
+</main>
+</body></html>
