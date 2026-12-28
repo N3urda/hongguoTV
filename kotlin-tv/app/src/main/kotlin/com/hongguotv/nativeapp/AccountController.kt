@@ -129,6 +129,7 @@ class AccountController(private val activity: Activity, private val play: (Cloud
             .callTimeout(30, TimeUnit.SECONDS)
             .followRedirects(false)
             .followSslRedirects(false)
+            .dns(com.hongguotv.core.EgressPreference.dns)
             .build()
     private val client = CloudAccountClient(http)
     // passport 短信登录沿用默认重定向策略（与网页登录的 no-redirect 客户端分开）。
@@ -137,6 +138,7 @@ class AccountController(private val activity: Activity, private val play: (Cloud
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(20, TimeUnit.SECONDS)
             .callTimeout(30, TimeUnit.SECONDS)
+            .dns(com.hongguotv.core.EgressPreference.dns)
             .build()
     private val store = AccountStore(activity)
     private val phoneRetryGate = PhoneLogin.RetryGate { android.os.SystemClock.elapsedRealtime() }
