@@ -37,7 +37,7 @@ jobs:
       - run: cargo +stable fmt --manifest-path ../rust-provider/Cargo.toml --check
       - run: cargo +stable test --manifest-path ../rust-provider/Cargo.toml --locked --all-features
       - run: cargo +stable build --manifest-path ../rust-provider/Cargo.toml --locked --release --target wasm32-unknown-unknown --features guest
-      - run: cargo +stable test --manifest-path ../rust-core/Cargo.toml --locked --all-features provider::tests::compiled_wasm -- --ignored
+      - run: cargo +stable test --manifest-path ../rust-core/Cargo.toml --locked --all-features compiled_wasm -- --ignored
       - run: cargo +stable fmt --manifest-path ../rust-core/Cargo.toml --check
       - run: cargo +stable clippy --manifest-path ../rust-core/Cargo.toml --locked --all-targets --all-features -- -D warnings
       - run: cargo +stable test --manifest-path ../rust-core/Cargo.toml --locked --all-features
@@ -47,9 +47,8 @@ jobs:
       - run: cargo +stable fmt --check
       - run: cargo +stable clippy --locked --no-default-features --all-targets -- -D warnings
       - run: cargo +stable test --locked --no-default-features
-      - run: node --input-type=module --check < ui/app.js
+      - run: for file in ui/*.js; do node --input-type=module --check < "$file" || exit 1; done
       - run: node --test tests/danmaku.test.mjs
-      - run: node --input-type=module --check < ui/settings.js
 
   package:
     strategy:

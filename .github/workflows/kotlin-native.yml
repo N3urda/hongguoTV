@@ -1,7 +1,7 @@
 name: Verify Kotlin standalone APK
 on:
   push:
-    branches: [main]
+    branches: [main, codex/rust-desktop]
   pull_request:
   workflow_dispatch:
 permissions:
@@ -54,7 +54,7 @@ jobs:
           RUSTUP_TOOLCHAIN: stable
         run: |
           for legacy in true false; do
-            ./kotlin-tv/gradlew -p kotlin-tv :core:test :app:testDebugUnitTest :app:lintDebug :app:assembleDebug -PlegacyAudio="$legacy" --console=plain
+            ./kotlin-tv/gradlew -p kotlin-tv :core:test :app:testDebugUnitTest :app:lintDebug :app:assembleDebug --project-cache-dir "kotlin-tv/.gradle/legacy-$legacy" -PlegacyAudio="$legacy" --console=plain
           done
           python3 kotlin-tv/tools/verify_audio_packages.py debug
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

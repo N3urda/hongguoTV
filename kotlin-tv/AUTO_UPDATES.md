@@ -1,8 +1,14 @@
 # 发布与自动更新
 
-唯一发布渠道为 N3urda/hongguoTV Releases。main/PR 验证不会发布；仅
+APK 的唯一发布渠道为 N3urda/hongguoTV Releases。main/PR 验证不会发布；仅
 `kotlin-vMAJOR.MINOR.PATCH` 标签触发正式发布，标签必须匹配源码 versionName。
 发布前递增 versionCode、提交改动并完成评审。已发布资产不可变；更正安装包布局必须递增补丁版本和 versionCode，禁止重开旧 Release、覆盖旧附件或移动旧标签。
+
+## 取流规则更新
+
+首次升级需要安装包含 Rust 内核的 APK。此后客户端从独立的 `provider-updates` 分支检查签名规则包，验证成功后在下一次取流时启用。设置中的手动检查会同时检查规则和应用。关闭自动更新也会关闭自动规则检查。
+
+自动播放线路允许规则选择请求地址。手动固定线路时，当前规则接口无法指定主机，因此模型请求使用内置实现并保留指定线路。切回自动即可恢复动态取流。规则的打包、签名、版本回退见[规则发布说明](../docs/operations/source-health.md#规则发布)。
 
 ## APK 发布清单
 
@@ -26,7 +32,7 @@ ARM 分包分别携带对应 ABI 的 Rust 内核。发布脚本同时校验库�
 ```sh
 python3 -m unittest discover -s kotlin-tv/tools -p 'test_*.py'
 for legacy in true false; do
-  ./kotlin-tv/gradlew -p kotlin-tv :core:test :app:testDebugUnitTest :app:lintDebug :app:assembleDebug -PlegacyAudio="$legacy"
+  ./kotlin-tv/gradlew -p kotlin-tv :core:test :app:testDebugUnitTest :app:lintDebug :app:assembleDebug --project-cache-dir "kotlin-tv/.gradle/legacy-$legacy" -PlegacyAudio="$legacy"
 done
 python3 kotlin-tv/tools/verify_audio_packages.py debug
 ```

@@ -9,8 +9,9 @@ fi
 if [[ -z "${ANDROID_HOME:-}" && -d "$HOME/.cache/hongguotv/android-sdk" ]]; then
   export ANDROID_HOME="$HOME/.cache/hongguotv/android-sdk"
 fi
+# Separate task histories prevent Gradle from deleting the previous variant as stale output.
 for legacy in true false; do
-  "$repo_dir/kotlin-tv/gradlew" -p kotlin-tv :core:test :app:testDebugUnitTest :app:lintRelease :app:assembleRelease -PlegacyAudio="$legacy" --console=plain
+  "$repo_dir/kotlin-tv/gradlew" -p kotlin-tv :core:test :app:testDebugUnitTest :app:lintRelease :app:assembleRelease --project-cache-dir "$repo_dir/kotlin-tv/.gradle/legacy-$legacy" -PlegacyAudio="$legacy" --console=plain
 done
 python3 "$repo_dir/kotlin-tv/tools/verify_audio_packages.py" release
 mkdir -p "$repo_dir/outputs"

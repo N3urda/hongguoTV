@@ -22,7 +22,7 @@ class ReleaseContractTest(unittest.TestCase):
 
     def test_current_source_version(self):
         build = (ROOT / 'kotlin-tv/app/build.gradle.kts').read_text()
-        self.assertEqual(('0.16.38', 59, 21), r.source_version(build, 'kotlin-v0.16.38'))
+        self.assertEqual(('0.16.39', 60, 21), r.source_version(build, 'kotlin-v0.16.39'))
 
     def test_source_version(self):
         self.assertEqual(('0.10.0', 10, 21), r.source_version(self.build, self.tag))
@@ -173,6 +173,14 @@ class ReleaseContractTest(unittest.TestCase):
             with patch.object(r, 'ROOT', root), patch.dict(r.os.environ, ANDROID_HOME=tmp), patch.object(r, 'run', side_effect=[self.badging, self.signature, self.badging, self.signature.replace(r.CERTIFICATE, '0' * 64)]), self.assertRaises(ValueError):
                 r.prepare_apks('0.10.0', 10, 21, out)
             self.assertEqual([], list(out.iterdir()))
+
+    def test_android_builds_isolate_variant_output_history(self):
+        for name in ('scripts/build-kotlin.sh', '.github/workflows/kotlin-native.yml'):
+            with self.subTest(name=name):
+                command = next(line for line in (ROOT / name).read_text().splitlines()
+                               if '-PlegacyAudio=' in line)
+                self.assertIn('--project-cache-dir', command)
+                self.assertIn('legacy-$legacy', command)
 
     def test_repository_and_workflow_contract(self):
         self.assertIn(f'REPOSITORY = "{r.REPOSITORY}"', (ROOT / 'kotlin-tv/core/src/main/kotlin/com/hongguotv/core/AppUpdates.kt').read_text())
