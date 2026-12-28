@@ -15,10 +15,16 @@ internal fun VideoTracks.Track.videoFormat(): Format = Format.Builder()
     .setSampleMimeType(CodecCapabilities.mime(fourcc)).setCodecs(codecs)
     .setWidth(width).setHeight(height).build()
 
+/** Android's OMX store marks OMX.google.* as neither vendor nor hardware but never software-only,
+ * so Waydroid (Codec2 disabled) would otherwise route its only HEVC decoder through the level check. */
+@get:UnstableApi
+internal val MediaCodecInfo.isSoftwareDecoder: Boolean
+    get() = softwareOnly || !hardwareAccelerated && !vendor
+
 /** Software may ignore an overstated level, but a known profile/size mismatch is not equivalent. */
 @UnstableApi
 internal fun supportsSoftwareProfile(codec: MediaCodecInfo, format: Format): Boolean =
-    codec.softwareOnly &&
+    codec.isSoftwareDecoder &&
         (codec.profileLevels.isEmpty() || codec.isFormatFunctionallySupported(format))
 
 @UnstableApi
@@ -34,9 +40,9 @@ internal fun videoDecoderCandidates(
     mode: VideoDecoderMode,
 ): List<MediaCodecInfo> = orderVideoDecoders(
     candidates.filter {
-        if (it.softwareOnly) supportsSoftwareFormat(it, format) else mode != VideoDecoderMode.SOFTWARE_ONLY
+        if (it.isSoftwareDecoder) supportsSoftwareFormat(it, format) else mode != VideoDecoderMode.SOFTWARE_ONLY
     },
-    { it.softwareOnly }, { it.hardwareAccelerated }, { it.isFormatSupported(format) },
+    { it.isSoftwareDecoder }, { it.hardwareAccelerated }, { it.isFormatSupported(format) },
 ) { supportsCompatibleHevc(it, format, mode) }
 
 /** The source commonly declares Main@L6.2 even for small SDR video. Only relax that known
@@ -68,7 +74,7 @@ internal fun videoDecoderSupport(track: VideoTracks.Track, mode: VideoDecoderMod
             VideoDecoderSupport(CodecCapabilities.supports(track), mode == VideoDecoderMode.SOFTWARE_ONLY)
         } else {
             val candidates = videoDecoderCandidates(MediaCodecSelector.DEFAULT.getDecoderInfos(mime, false, false), format, mode)
-            VideoDecoderSupport(candidates.isNotEmpty(), candidates.isNotEmpty() && candidates.all { it.softwareOnly })
+            VideoDecoderSupport(candidates.isNotEmpty(), candidates.isNotEmpty() && candidates.all { it.isSoftwareDecoder })
         }
     } catch (_: Exception) {
         // A broken ROM query must not become a global ban. The renderer applies the final filter.
