@@ -9,7 +9,10 @@ release gates, not claims that a physical TV has passed them.
   At 0° playback retains the original SurfaceView. Nonzero rotations use a
   TextureView; crossing the 0° boundary rebuilds once with the current episode,
   position, and play/pause intent preserved. Changing between nonzero angles does
-  not recreate the player. A TextureView-backed video canvas swaps width/height for quarter turns before
+  not recreate the player. MStar tv chipsets (OMX.MS.* video decoders) always use
+  the TextureView, because their SurfaceView video layer stays black while audio
+  plays, so rotation changes never rebuild there. A TextureView-backed video canvas
+  swaps width/height for quarter turns before
   rotating around its centre. HUD/menu coordinates remain in screen space.
   FIT, ZOOM, and FILL apply in the rotated canvas. Rotation is saved and backed up.
 - #6: The focused series' header scrolls the complete title. A card's long-press

@@ -8,7 +8,9 @@ import java.io.IOException
 import java.text.Normalizer
 import java.util.Locale
 
-class SearchUnavailableException(message: String, cause: Throwable? = null): IOException(message, cause)
+internal class SearchTabMissingException(type: ContentType) : SearchUnavailableException("${type.label}搜索暂不可用，请稍后重试")
+
+open class SearchUnavailableException(message: String, cause: Throwable? = null): IOException(message, cause)
 
 /** Parse one upstream tab without silently mixing comics and short dramas. */
 internal object SearchPayload {
@@ -24,7 +26,7 @@ internal object SearchPayload {
         val tabs = data.optJSONArray("search_tabs") ?: data.optJSONObject("data")?.optJSONArray("search_tabs")
             ?: throw SearchUnavailableException("搜索数据格式已变化，需要更新内容接口")
         val tab = tabs.objects().firstOrNull { it.optInt("tab_type") == type.searchTab }
-            ?: throw SearchUnavailableException("${type.label}搜索暂不可用，请稍后重试")
+            ?: throw SearchTabMissingException(type)
         val rows = tab.optJSONArray("data")
             ?: throw SearchUnavailableException("搜索列表格式已变化，需要更新内容接口")
         val items = mutableListOf<Series>()

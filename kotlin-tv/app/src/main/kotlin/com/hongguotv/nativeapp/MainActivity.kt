@@ -2719,6 +2719,9 @@ class MainActivity : Activity() {
                     decoder = setting("解码方式  ·  ${library.videoDecoderMode.label}") { showVideoDecoderPicker(decoder, false) }
                     lateinit var route: TextView
                     route = setting("播放线路  ·  ${library.playbackRoute.label}") { showRoutePicker(route, false) }
+                    lateinit var egress: TextView
+                    egress = setting("网络出口  ·  ${library.egressMode.label}") { showEgressPicker(egress) }
+                    content.addView(text("家中网络分发 IPv6 地址但无法连通时，选「仅 IPv4」可避免详情、找剧等页面请求超时；网络正常时保持「自动」。", 14f, muted))
                     toggle("常驻播放进度", library.alwaysShowProgress) { library.alwaysShowProgress = it }
                     toggle("显示网速", library.showNetworkSpeed) { library.showNetworkSpeed = it }
                     toggle("自动连播", library.autoNext) { library.autoNext = it }
@@ -2952,7 +2955,7 @@ class MainActivity : Activity() {
         } else base(series.title)
         message(body, "正在加载剧集…")
         work(
-            { repository.detail(series.id) },
+            { repository.detail(series) },
             { result ->
                 detail = result
                 library.observeFavorite(
@@ -3324,10 +3327,11 @@ class MainActivity : Activity() {
         if (nextSeriesFor != null && nextSeriesFor != data.series.id) cancelNextSeries()
         var playbackStarted = android.os.SystemClock.elapsedRealtime()
         val keepRecoveryStatus = recovering || (screen == "player" && playError && index == episodeIndex)
-        val useRotatedSurface = !handset && VideoRotation.usesTexture(library.videoRotation)
+        val surfaceRotation = if (handset) 0 else library.videoRotation
         val reuse =
             screen == "player" && player != null && playerView != null && (!playError || recovering) && !recreateView
-                && ((playerView?.videoSurfaceView is TextureView) == useRotatedSurface)
+                && ((playerView?.videoSurfaceView is TextureView) ==
+                    PlaybackSurface.usesTexture(surfaceRotation, PlaybackSurface.deviceForcesTexture))
         library.setWatched(data.series.id, false)
         val selectedIndex = index.coerceIn(0, data.episodes.lastIndex)
         if (
@@ -3433,8 +3437,7 @@ class MainActivity : Activity() {
             root.removeAllViews()
             root.setBackgroundColor(Color.BLACK)
             val view =
-                (if (useRotatedSurface)
-                    layoutInflater.inflate(R.layout.video_player, root, false) as PlayerView else PlayerView(this)).apply {
+                PlaybackSurface.playerView(this, surfaceRotation).apply {
                     useController = false
                     resizeMode = frameResizeMode()
                     setKeepContentOnPlayerReset(true)
@@ -4624,7 +4627,13 @@ class MainActivity : Activity() {
             allowSlowRecovery = false
         }
         waitForEmptyPlaybackModels = hasEmptyPlaybackModels(problem)
-        lastPlaybackFailure = playbackFailureSummary(problem)
+        // 软件解码被拒时区分「设备没有可用的软件解码器」与「本集没有可解码档位」，前者只能改回硬件解码。
+        val rejectedTrack = generateSequence(problem) { it.cause }.take(8)
+            .filterIsInstance<NoPlayableQualityException>().firstNotNullOfOrNull { it.track }
+        val softwareUnavailable = rejectedTrack != null &&
+            decoderMode(detail?.episodes?.getOrNull(episodeIndex)) == VideoDecoderMode.SOFTWARE_ONLY &&
+            !hasSoftwareVideoDecoder(rejectedTrack.videoFormat())
+        lastPlaybackFailure = playbackFailureSummary(problem, softwareUnavailable)
         lastPlaybackDetail = diagnosticDetail(problem)
         retryPosition = currentPosition().coerceAtLeast(0)
         retryAutoplay = requestedAutoplay && !sleepStopped
@@ -4649,7 +4658,7 @@ class MainActivity : Activity() {
             }
             val track = currentTrack
             val rendition = currentRendition
-            val failureScope = detail?.episodes?.getOrNull(episodeIndex)?.let(::decoderScope)
+            val failureScope = id?.let(::decoderScope)
             when {
                 track != null ->
                     CodecCapabilities.learnFailure(track.fourcc, track.width, track.height, failureScope)
@@ -4661,13 +4670,15 @@ class MainActivity : Activity() {
                         failureScope,
                     )
             }
-            if (library.autoQualityDowngrade && shouldAutoDowngrade(autoDowngrades, 2, currentTiers, attemptedQuality)) {
+            if (id != null && relaySessionId == null && autoDowngrades < 2 &&
+                qualityRecovery.reduceAfterDecoderFailure(id, attemptedQuality, track)
+            ) {
                 autoDowngrades++
                 android.util.Log.w(
                     "HongguoTV",
                     "Auto downgrading after decoder failure (attempt $autoDowngrades, was ${attemptedQuality}P)",
                 )
-                playEpisode(episodeIndex, retryPosition, retryAutoplay, autoDowngrade = true)
+                playEpisode(episodeIndex, retryPosition, retryAutoplay, autoDowngrade = true, recreateView = true)
                 return
             }
         }
@@ -5212,7 +5223,8 @@ class MainActivity : Activity() {
         tvTools.choose("画面旋转 · 仅旋转视频",VideoRotation.options.map { "${it}°" },anchor,{ index ->
             val previous=library.videoRotation; val next=VideoRotation.options[index]
             if(previous==next) return@choose
-            val rebuild=screen=="player" && playerView!=null && VideoRotation.requiresSurfaceRebuild(previous,next)
+            val rebuild=screen=="player" && playerView!=null &&
+                PlaybackSurface.requiresRebuild(previous,next,PlaybackSurface.deviceForcesTexture)
             val selectedEpisode=episodeIndex; val position=currentPosition()
             val autoplay=if(playbackReady) player?.playWhenReady ?: requestedAutoplay else requestedAutoplay
             val ticket=generation
@@ -5598,6 +5610,23 @@ class MainActivity : Activity() {
             onBack = if (inPlayer) ({ showPlaybackSettings(anchor) }) else null)
     }
 
+    /**
+     * 出口协议切换：默认「自动」沿用系统解析；「仅 IPv4」用于路由器下发
+     * IPv6 前缀但上游不通的家庭网络。切换即保存并对新建连接生效；同时
+     * 清理目录客户端的空闲连接，避免复用旧协议的存活连接。
+     */
+    private fun showEgressPicker(anchor: TextView) {
+        val modes = EgressMode.entries
+        tvTools.choose("网络出口", modes.map { it.label }, anchor, { choice ->
+            val mode = modes[choice]
+            if (mode != library.egressMode) {
+                library.egressMode = mode
+                repository.http.connectionPool.evictAll()
+                anchor.text = "网络出口  ·  ${mode.label}"
+            }
+        }, selected = library.egressMode.ordinal)
+    }
+
     private fun showAdvancedPlaybackSettings(anchor: TextView) {
         tvTools.choose("高级设置", listOf(
             "伴机代解码 ${if (relayStore.enabled) "开" else "关"}", "重置设备能力记录",
@@ -5826,7 +5855,7 @@ class MainActivity : Activity() {
             sleepStopped || pausedForLifecycle || detail?.series?.id != current.series.id) return false
         val token = seasonGeneration
         playbackText.text = "正在加载下一季…"
-        work({ repository.detail(next.series.id) }, { result ->
+        work({ repository.detail(next.series) }, { result ->
             if (token == seasonGeneration && foreground && !seasonSuppressed) {
                 detailCloudProgress = null
                 detail = result

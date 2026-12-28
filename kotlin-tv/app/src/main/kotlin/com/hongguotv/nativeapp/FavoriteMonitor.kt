@@ -77,7 +77,7 @@ class FavoriteMonitor(
                 worker.submit {
                     if (ticket != epoch) return@submit
                     val result = runCatching {
-                        owned.run { repository.detail(item.id).episodes.size }
+                        owned.run { repository.detail(item).episodes.size }
                     }
                     main.post {
                         if (ticket != epoch) return@post

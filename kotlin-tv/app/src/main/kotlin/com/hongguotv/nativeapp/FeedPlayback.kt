@@ -90,6 +90,7 @@ internal class PublicFeedBackend(
             .connectTimeout(12, TimeUnit.SECONDS)
             .readTimeout(20, TimeUnit.SECONDS)
             .callTimeout(35, TimeUnit.SECONDS)
+            .dns(EgressPreference.dns)
             .build(),
     account: AccountCredentials? = null,
     private val startupCache: FeedStartupCache? = null,
@@ -220,7 +221,7 @@ internal class PublicFeedBackend(
         startupCache?.saveCursor(cacheIdentity, category?.route ?: "recommend", cursor.snapshot())
     }
 
-    override fun detail(series: Series) = timed("detail") { repository.detail(series.id) }
+    override fun detail(series: Series) = timed("detail") { repository.detail(series) }
 
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     private fun open(id: String, speculative: Boolean = false): OpenedStream {
@@ -485,7 +486,7 @@ internal class Media3TrialPlayback(
     }
     private val items = linkedMapOf<String, MediaItem>()
     private val surface =
-        PlayerView(context).apply {
+        PlaybackSurface.playerView(context, rotation = 0).apply {
             useController = false
             isFocusable = false
             resizeMode = when (frame) {

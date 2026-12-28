@@ -33,7 +33,7 @@ private fun Throwable.isPlaybackTimeout(): Boolean =
         this is InterruptedIOException && (message == "timeout" || message == "deadline reached")
 
 /** 只展示已知错误类别，不把响应正文、媒体地址或查询凭据带到界面和日志。 */
-internal fun playbackFailureSummary(problem: Throwable): String {
+internal fun playbackFailureSummary(problem: Throwable, softwareUnavailable: Boolean = false): String {
     val causes = generateSequence(problem) { it.cause }.take(8).toList()
     if (causes.any { it is PlaybackDeviceRegistrationException }) {
         if (causes.any { it is UnknownHostException })
@@ -46,7 +46,8 @@ internal fun playbackFailureSummary(problem: Throwable): String {
         return "播放设备注册失败"
     }
     if (causes.any { it is NoPlayableQualityException })
-        return "本集没有符合当前清晰度和解码能力的片源，可尝试其他集数或解码方式"
+        return if (softwareUnavailable) "本机没有可用的软件视频解码器，请改用硬解优先"
+        else "本集没有符合当前清晰度和解码能力的片源，可尝试其他集数或解码方式"
     if (causes.any { it is EmptyPlaybackResponseException }) return "播放信息接口返回空响应"
     causes.filterIsInstance<ContentHttpException>().firstOrNull()?.let {
         return "播放信息请求失败（HTTP ${it.statusCode}）"
@@ -284,9 +285,11 @@ internal fun openStream(
         // Choose the source tier BEFORE device filtering. A rejected high tier must not silently
         // become a lower tier when the user disabled automatic quality changes.
         val highest = ladder.renditions.filter { it.quality <= maxQuality }.maxOfOrNull { it.quality }
-        for (rendition in ladder.playbackOrder(maxQuality) {
+        val candidates = ladder.playbackOrder(maxQuality) {
             (allowQualityFallback || it.quality == highest) && supportsRendition(it)
-        }) {
+        }
+        var mislabeledFullHd = 0
+        for (rendition in candidates) {
             val video = RemoteVideo(http, rendition.toStreamInfo())
             val startedAt = if (traceStartup) SystemClock.elapsedRealtime() else 0L
             try {
@@ -295,6 +298,7 @@ internal fun openStream(
                 val track = video.trackInfo()
                 rejectedTrack = track ?: rejectedTrack
                 val shortEdge = track?.let { minOf(it.width, it.height) }
+                if (requireFullHd && shortEdge != null && shortEdge < 1080) mislabeledFullHd++
                 val withinQuality = if (requireFullHd) shortEdge == 1080 else shortEdge == null || shortEdge <= maxQuality
                 if (withinQuality && supportsTrack(track)) {
                     val openedRendition = if (video.info.url == rendition.url) rendition
@@ -316,6 +320,9 @@ internal fun openStream(
                     "Startup phase=media-index quality=${rendition.quality} preferred=$requireFullHd elapsedMs=${SystemClock.elapsedRealtime() - startedAt}")
             }
         }
+        // If every optional 1080P candidate is actually smaller, the primary remains the
+        // highest verified tier. A genuine 1080P candidate that failed keeps strict mode strict.
+        if (mislabeledFullHd > 0 && mislabeledFullHd == candidates.size) return null
         if (ladder.renditions.isNotEmpty()) throw NoPlayableQualityException(rejectedTrack)
         return null
     }
@@ -345,7 +352,12 @@ internal fun openStream(
         }
     } catch (problem: IOException) {
         RequestScope.ensureActive()
-        if (problem is PlaybackSourceException) recentSources.forget(id)
+        if (problem is PlaybackSourceException) {
+            recentSources.forget(id)
+            if (problem.reason == PlaybackSourceException.Reason.NO_PLAYABLE_SOURCE) {
+                throw NoPlayableQualityException().apply { initCause(problem) }
+            }
+        }
         val modelsEmpty = problem is EmptyPlaybackResponseException && problem.allPlaybackModelsEmpty
         val backupTimedOut = problem.isPlaybackTimeout() &&
             problem.suppressed.any { it is EmptyPlaybackResponseException }
@@ -377,22 +389,35 @@ internal fun openStream(
     val primaryPreparation = if (!speculative && allowQualityFallback && ladder.qualityUpgrades.isNotEmpty()) {
         startPreparation(ladder, prepareDeadline)
     } else null
-    return primaryPreparation.use { pending ->
-        val upgrade = if (ladder.qualityUpgrades.isEmpty()) null else {
-            try {
-                RequestScope.withDeadline(System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(1500)) {
-                    prepare(StreamLadder(ladder.qualityUpgrades), ladder.renditions + ladder.qualityUpgrades, requireFullHd = true)
+    val opened = try {
+        primaryPreparation.use { pending ->
+            val upgrade = if (ladder.qualityUpgrades.isEmpty()) null else {
+                try {
+                    RequestScope.withDeadline(System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(1500)) {
+                        prepare(StreamLadder(ladder.qualityUpgrades), ladder.renditions + ladder.qualityUpgrades, requireFullHd = true)
+                    }
+                } catch (problem: IOException) {
+                    RequestScope.ensureActive()
+                    if (!allowQualityFallback) throw problem
+                    null
                 }
-            } catch (problem: IOException) {
-                RequestScope.ensureActive()
-                if (!allowQualityFallback) throw problem
-                null
             }
+            upgrade ?: if (pending == null) prepare(ladder) else pending.take()
         }
-        val opened = upgrade ?: if (pending == null) prepare(ladder) else pending.take()
-        opened?.also { result ->
-            result.rendition?.let { recentSources.remember(id, it, maxQuality, allowQualityFallback) }
+    } catch (problem: NoPlayableQualityException) {
+        if (!allowQualityFallback || speculative) throw problem
+        val fallback = try {
+            val compatible = repository.decoderFallbackLadder(id) { it.quality <= maxQuality && supportsRendition(it) }
+            compatible?.let { prepare(it, ladder.renditions + ladder.qualityUpgrades + it.renditions) }
+        } catch (alternate: IOException) {
+            RequestScope.ensureActive()
+            problem.addSuppressed(alternate)
+            throw problem
         }
+        fallback ?: throw problem
+    }
+    return opened?.also { result ->
+        result.rendition?.let { recentSources.remember(id, it, maxQuality, allowQualityFallback) }
     }
 }
 
@@ -402,16 +427,3 @@ internal fun openStream(
  */
 internal fun nextLowerQuality(attempted: Int, tiers: List<Rendition>): Int? =
     tiers.map { it.quality }.filter { it in 1 until attempted }.minOrNull()
-
-/**
- * Auto-downgrade is worth another attempt while budget remains and a strictly lower tier exists.
- */
-internal fun shouldAutoDowngrade(
-    attempts: Int,
-    maxAttempts: Int,
-    tiers: List<Rendition>,
-    currentQuality: Int,
-): Boolean =
-    attempts < maxAttempts &&
-        currentQuality > 0 &&
-        tiers.any { it.quality in 1 until currentQuality }

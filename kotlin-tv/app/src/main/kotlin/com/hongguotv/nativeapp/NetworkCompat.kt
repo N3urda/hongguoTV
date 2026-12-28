@@ -19,6 +19,7 @@ import javax.net.ssl.SSLException
 internal fun networkFailureReason(problem: Throwable): String? =
     generateSequence(problem) { it.cause }.take(8).firstNotNullOfOrNull { cause ->
         when (cause) {
+            is com.hongguotv.core.SearchUnavailableException -> cause.message
             is ContentHttpException -> "HTTP ${cause.statusCode}"
             is UnknownHostException -> "无法解析服务器域名"
             is SocketTimeoutException -> "连接超时"

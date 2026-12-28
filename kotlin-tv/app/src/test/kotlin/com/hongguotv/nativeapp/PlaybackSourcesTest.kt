@@ -73,6 +73,19 @@ class PlaybackSourcesTest {
     }
 
     @Test
+    fun softwareModeWithoutAnySoftwareDecoderNamesTheRealObstacle() {
+        assertEquals(
+            "本机没有可用的软件视频解码器，请改用硬解优先",
+            playbackFailureSummary(NoPlayableQualityException(), softwareUnavailable = true),
+        )
+        // 硬件解码模式下的同一异常仍是片源/清晰度提示。
+        assertEquals(
+            "本集没有符合当前清晰度和解码能力的片源，可尝试其他集数或解码方式",
+            playbackFailureSummary(NoPlayableQualityException(), softwareUnavailable = false),
+        )
+    }
+
+    @Test
     fun firstPlayableEpisodeSkipsDeterministicFailuresWithinFirstThreeEpisodes() {
         val episodes = listOf("ep1", "ep2", "ep3", "ep4")
         val attempts = mutableListOf<String>()
@@ -151,19 +164,5 @@ class PlaybackSourcesTest {
                 com.hongguotv.core.Rendition(480, "h264", 480, 854, "u4", null),
             )
         assertEquals(480, nextLowerQuality(1080, withUnknown))
-    }
-
-    @Test
-    fun autoDowngradeNeedsBudgetLowerTierAndKnownQuality() {
-        val tiers =
-            listOf(
-                com.hongguotv.core.Rendition(1080, "h264", 1080, 1920, "u1", null),
-                com.hongguotv.core.Rendition(480, "h264", 480, 854, "u2", null),
-            )
-        assertTrue(shouldAutoDowngrade(0, 2, tiers, 1080))
-        assertFalse(shouldAutoDowngrade(2, 2, tiers, 1080)) // budget exhausted
-        assertFalse(shouldAutoDowngrade(0, 2, tiers, 480)) // nothing lower
-        assertFalse(shouldAutoDowngrade(0, 2, emptyList(), 1080))
-        assertFalse(shouldAutoDowngrade(0, 2, tiers, 0)) // unknown attempted quality
     }
 }
