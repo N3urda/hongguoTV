@@ -314,7 +314,7 @@ class LivePlaybackInstrumentation : Instrumentation() {
                 finish(Activity.RESULT_OK, result)
                 return
             }
-            check(suite in setOf("live", "rust", "catalog")) { "Unknown instrumentation suite" }
+            check(suite in setOf("live", "rust", "catalog", "season")) { "Unknown instrumentation suite" }
             verifyRustCore()
             fun assertProviderActive() {
                 if (providerRevision <= 0) return
@@ -402,6 +402,40 @@ class LivePlaybackInstrumentation : Instrumentation() {
                     play.invoke(current, index, 0L, true, false, false, false, false)
                 }
                 awaitFrame(detail, index)
+            }
+            if (suite == "season") {
+                val previous = repo.detail("7691938290202577944")
+                val next = repo.detail("7700477891418524696")
+                val settings = field("library").get(current) as Library
+                val auto = settings.autoNext
+                val season = settings.seasonAutoplay
+                try {
+                    runOnMainSync {
+                        settings.autoNext = true
+                        settings.seasonAutoplay = true
+                    }
+                    start(previous, previous.episodes.lastIndex)
+                    runOnMainSync {
+                        val p = player()!!
+                        check(p.duration > 3000)
+                        p.seekTo(p.duration - 2000)
+                    }
+                    awaitFrame(next, 0)
+                    runOnMainSync {
+                        check(settings.progress(previous.series.id)?.completed == true)
+                        check(settings.progress(next.series.id)?.completed != true)
+                    }
+                    assertProviderActive()
+                } finally {
+                    runOnMainSync {
+                        settings.seasonAutoplay = season
+                        settings.autoNext = auto
+                        current.finish()
+                    }
+                }
+                result.putString("stream", "PASS: live finale to next season with separate progress\n")
+                finish(Activity.RESULT_OK, result)
+                return
             }
             val home = repo.home()
             check(home.items.size >= 2)
@@ -505,6 +539,21 @@ class LivePlaybackInstrumentation : Instrumentation() {
                 sendStatus(0, Bundle().apply { putString("stream", "PASS: phone tap controls and drag to seek\n") })
             }
             val library = field("library").get(current) as Library
+            val downAt = SystemClock.uptimeMillis()
+            runOnMainSync {
+                MainActivity::class.java.getDeclaredMethod("hidePlaybackOverlay")
+                    .apply { isAccessible = true }.invoke(current)
+                check(player()!!.isPlaying)
+                current.dispatchKeyEvent(KeyEvent(downAt, downAt, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_RIGHT, 0))
+            }
+            Thread.sleep(android.view.ViewConfiguration.getLongPressTimeout() + 200L)
+            runOnMainSync {
+                check(player()!!.playbackParameters.speed == 2f)
+                current.dispatchKeyEvent(KeyEvent(downAt, SystemClock.uptimeMillis(), KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DPAD_RIGHT, 0))
+                check(player()!!.playbackParameters.speed == library.playbackSpeed)
+                check(field("pendingSeek").get(current) == null)
+            }
+            sendStatus(0, Bundle().apply { putString("stream", "PASS: right hold boosts temporarily without seeking and restores speed\n") })
             val initialProgressSetting = library.alwaysShowProgress
             try {
                 for (alwaysShow in listOf(true, false)) {

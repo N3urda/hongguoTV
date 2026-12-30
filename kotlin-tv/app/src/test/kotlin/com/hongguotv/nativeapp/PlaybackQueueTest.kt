@@ -197,6 +197,62 @@ class PlaybackQueueTest {
     }
 
     @Test
+    fun rightHoldRestoresSpeedWithoutSeekingAndTapSeeksOnlyOnRelease() = fixture { activity, fake, library, _ ->
+        library.playbackSpeed = 1.5f
+        fake.speed = 1.5f
+        library.seekSteps = SeekSteps(5, 30, 3)
+        (get(activity, "hud") as View).visibility = View.GONE
+        val now = android.os.SystemClock.uptimeMillis()
+        fun right(action: Int, elapsed: Long, repeats: Int = 0) {
+            activity.dispatchKeyEvent(KeyEvent(now, now + elapsed, action, KeyEvent.KEYCODE_DPAD_RIGHT, repeats))
+        }
+        right(KeyEvent.ACTION_DOWN, 0)
+        assertNull(get(activity, "pendingSeek"))
+        right(KeyEvent.ACTION_DOWN, 1200, 3)
+        assertEquals(3f, fake.speed)
+        assertEquals(1.5f, library.playbackSpeed)
+        right(KeyEvent.ACTION_UP, 1500)
+        assertEquals(1.5f, fake.speed)
+        assertNull(get(activity, "pendingSeek"))
+        right(KeyEvent.ACTION_DOWN, 0)
+        right(KeyEvent.ACTION_DOWN, 1200, 4)
+        activity.onWindowFocusChanged(false)
+        assertEquals(1.5f, fake.speed)
+        assertNull(get(activity, "pendingSeek"))
+        right(KeyEvent.ACTION_DOWN, 0)
+        right(KeyEvent.ACTION_UP, 60)
+        assertEquals(5000L, get(activity, "pendingSeek"))
+    }
+
+    @Test
+    fun seasonEndWaitsForLookupAndCancellationDiscardsLateResult() = fixture { activity, fake, library, _ ->
+        val current = Detail(Series("111", "长剧第一季"), listOf("101"))
+        set(activity, "detail", current)
+        set(activity, "pausedForLifecycle", false)
+        fake.state = Player.STATE_ENDED
+        library.seasonAutoplay = true
+        val worker = java.util.concurrent.Executors.newSingleThreadExecutor()
+        (get(activity, "io") as ExecutorService).shutdownNow()
+        set(activity, "io", worker)
+        set(activity, "repository", ContentRepository(OkHttpClient.Builder().addInterceptor { chain ->
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("fixture")
+                .body("""{"code":0,"data":[{"show_type":547,"video_data":[{"series_id":"222","title":"长剧第二季","content_type":1004,"episode_cnt":10,"season_index":2}]}]}""".toResponseBody()).build()
+        }.build()))
+        try {
+            assertEquals(true, invoke(activity, "finishSeason", current))
+            assertEquals(true, get(activity, "waitingForSeason"))
+            worker.submit {}.get(5, TimeUnit.SECONDS)
+            invoke(activity, "cancelNextSeason")
+            ShadowLooper.idleMainLooper()
+            assertEquals(false, get(activity, "waitingForSeason"))
+            assertNull(get(activity, "nextSeasonWork"))
+            assertSame(current, get(activity, "detail"))
+        } finally {
+            worker.shutdownNow()
+        }
+    }
+
+    @Test
     fun mediaSeekKeysApplyCustomStepsAndClampPendingPosition() = fixture { activity, fake, library, _ ->
         library.seekSteps = SeekSteps(3, 15)
         fake.position = 10_000L

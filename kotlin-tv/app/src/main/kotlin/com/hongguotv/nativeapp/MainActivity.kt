@@ -368,6 +368,8 @@ class MainActivity : Activity() {
     private var suppressedNextSeriesId: String? = null
     private var retryNextSeriesAt = 0L
     private var seasonPending = false
+    private var seasonScope: RequestScope? = null
+    private var waitingForSeason = false
     private var detailAutoplay = true
     private var libraryLoadError: Throwable? = null
     private var workScope: RequestScope? = null
@@ -3426,6 +3428,7 @@ class MainActivity : Activity() {
         automaticNext: Boolean = false,
         recreateView: Boolean = false,
     ) {
+        rightKey.cancel()
         val keepOverlayHidden = screen == "player" && !panel && hud.visibility != View.VISIBLE
         val restoreControls = automaticNext && panel && !playError
         val restoreTouchControls = touchControls
@@ -4247,6 +4250,7 @@ class MainActivity : Activity() {
             automaticEpisodeFrom = episodeIndex
             automaticEpisodeAt = android.os.SystemClock.uptimeMillis()
         }
+        rightKey.cancel()
         episodeIndex = queuedEpisode
         playbackEpisodeId = data.episodes[episodeIndex]
         playingLocal = offline.file(playbackEpisodeId) != null
@@ -4864,6 +4868,7 @@ class MainActivity : Activity() {
     }
 
     private fun playerFailure(problem: Throwable) {
+        rightKey.cancel()
         // 已出画后的故障重新计时。本集保留已用的恢复次数，避免一直重试同一位置。
         if (!waitingForFirstFrame && !playError) {
             playbackPreparationUntil = android.os.SystemClock.elapsedRealtime() + PLAYBACK_PREPARATION_MILLIS
@@ -5305,6 +5310,8 @@ class MainActivity : Activity() {
     }
 
     private fun requestPlayback(play: Boolean) {
+        rightKey.cancel()
+        if (waitingForSeason) cancelNextSeason()
         requestedAutoplay = play
         pausedForLifecycle = !play
         if (play) sleepStopped = false
@@ -5407,6 +5414,7 @@ class MainActivity : Activity() {
     }
 
     private fun stopForSleep() {
+        rightKey.cancel()
         cancelEpisodeSwitch()
         cancelNextSeason()
         sleepStopped = true
@@ -5525,14 +5533,21 @@ class MainActivity : Activity() {
         val current = library.seekSteps
         val back = if (inPlayer) ({ showPlaybackSettings(anchor) }) else null
         tvTools.choose("遥控器快进快退", listOf(
-            "单按  ·  ${current.tap} 秒", "长按加速  ·  ${current.hold} 秒", "恢复默认  ·  10 秒 / 30 秒",
+            "单按  ·  ${current.tap} 秒", "连续跳转步长  ·  ${current.hold} 秒",
+            "播放中长按右键  ·  ${current.boostLabel}", "恢复默认",
         ), anchor, { mode ->
             fun applySteps(steps: SeekSteps) {
                 library.seekSteps = steps
                 if (!inPlayer) anchor.text = steps.label
                 showSeekSteps(anchor, inPlayer)
             }
-            if (mode == 2) applySteps(SeekSteps())
+            if (mode == 3) applySteps(SeekSteps())
+            else if (mode == 2) {
+                val boosts = listOf(2, 3, 0)
+                tvTools.choose("长按右键 · 松开恢复原速", boosts.map { current.copy(boost = it).boostLabel },
+                    anchor, { applySteps(current.copy(boost = boosts[it])) },
+                    selected = boosts.indexOf(current.boost), onBack = { showSeekSteps(anchor, inPlayer) })
+            }
             else {
                 val tap = mode == 0
                 val options = SeekSteps.options
@@ -5543,6 +5558,28 @@ class MainActivity : Activity() {
                     onBack = { showSeekSteps(anchor, inPlayer) })
             }
         }, onBack = back)
+    }
+
+    private val rightKey = RightKeyGesture(main, tap = { seek(1, 0) }, boost = {
+        val p = player
+        if (p != null && p.isPlaying && !playerControlsOpen()) {
+            val speed = maxOf(library.playbackSpeed, library.seekSteps.boost.toFloat())
+            p.setPlaybackSpeed(speed)
+            seekHint?.apply {
+                animate().cancel()
+                alpha = 1f
+                text = "快放  ${PlaybackSpeed.label(speed)}  ·  松开恢复"
+                visibility = View.VISIBLE
+            }
+        }
+    }, restore = {
+        player?.setPlaybackSpeed(library.playbackSpeed)
+        hideSeekHint()
+    })
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        if (!hasFocus) rightKey.cancel()
+        super.onWindowFocusChanged(hasFocus)
     }
 
     private fun seek(direction: Int, repeat: Int) {
@@ -5575,6 +5612,7 @@ class MainActivity : Activity() {
     }
 
     private fun showPanel(touch: Boolean = touchControls) {
+        rightKey.cancel()
         seasonBanner?.visibility = View.GONE
         if (playError || recoveryDisplayActive) return
         if (handset && phoneFeed != null) { showHud(); return }
@@ -5632,7 +5670,7 @@ class MainActivity : Activity() {
         lateinit var more: TextView
         more = item(secondary, "更多设置", "playback-settings") { showPlaybackSettings(more) }
         val upcoming = nextSeriesCandidate
-        if (upcoming != null || nextSeasonWork != null) {
+        if (upcoming != null || nextSeasonWork != null || waitingForSeason) {
             val seasonal = row()
             controls.addView(seasonal)
             rows += seasonal
@@ -5650,8 +5688,9 @@ class MainActivity : Activity() {
                     }.apply { tag = "cancel-next-series" }
                 }
             }
-            if (nextSeasonWork != null) {
+            if (nextSeasonWork != null || waitingForSeason) {
                 addButton(seasonal, "取消本次跨季连播") {
+                    if (waitingForSeason) playbackText.text = "已取消跨季连播"
                     seasonSuppressed = true
                     cancelNextSeason()
                     showPanel()
@@ -5791,6 +5830,36 @@ class MainActivity : Activity() {
         showHud()
     }
 
+    private fun chooseSeason(anchor: TextView) {
+        val current = detail ?: return
+        if (waitingForSeason) cancelNextSeason()
+        Toast.makeText(this, "正在读取选季列表…", Toast.LENGTH_SHORT).show()
+        io.execute {
+            val rows = runCatching {
+                RelatedWorks.ordered(current.series, repository.related(current.series.id))
+                    .filterNot { it.series.id == current.series.id }
+            }.getOrNull()
+            main.post {
+                if (!foreground || detail !== current || screen != "player" || !anchor.isAttachedToWindow ||
+                    tvTools.showing || library.kidsMode) return@post
+                if (rows.isNullOrEmpty()) {
+                    tvTools.info("选季与相关剧集", if (rows == null) "加载失败，请稍后重试" else "暂无其他季或相关剧集", anchor)
+                    return@post
+                }
+                tvTools.choose("选季与相关剧集 · ${current.series.title}",
+                    rows.map { "${it.series.title}  ·  ${it.label}" }, anchor, { index ->
+                        val row = rows[index]
+                        if (row.upcoming) Toast.makeText(this, "本季尚未上线", Toast.LENGTH_SHORT).show()
+                        else if (detail === current) {
+                            saveProgress()
+                            releasePlayer()
+                            openDetail(row.series, resume = true, fromRelated = true)
+                        }
+                    }, onBack = { showPlaybackSettings(anchor) })
+            }
+        }
+    }
+
     private fun showPlaybackSettings(anchor: TextView) {
         val choices = buildList<Pair<String, () -> Unit>> {
             if (handset) phoneFeed?.let { feed ->
@@ -5836,6 +5905,17 @@ class MainActivity : Activity() {
                 updatePlaybackNetworkSpeed(android.os.SystemClock.elapsedRealtime())
                 showPlaybackSettings(anchor)
             })
+            if (!library.kidsMode && offlinePlaybackEpisode == 0 && phoneFeed == null) {
+                add("选季与相关剧集" to { chooseSeason(anchor) })
+                add("跨季自动连播  ·  ${if (library.seasonAutoplay && library.autoNext) "开" else "关"}" to {
+                    val enable = !(library.seasonAutoplay && library.autoNext)
+                    if (enable) library.autoNext = true
+                    library.seasonAutoplay = enable
+                    seasonSuppressed = false
+                    cancelNextSeason()
+                    showPlaybackSettings(anchor)
+                })
+            }
             add(library.seekSteps.label to { showSeekSteps(anchor, true) })
             add(offlineMenuLabel() to { togglePlaybackOffline(); if (!tvTools.showing) showPlaybackSettings(anchor) })
             if (handset && phoneFeed == null) add("返回剧集详情" to { returnToDetail(true) })
@@ -6081,6 +6161,9 @@ class MainActivity : Activity() {
     }
 
     private fun cancelNextSeason() {
+        seasonScope?.cancel()
+        seasonScope = null
+        waitingForSeason = false
         seasonGeneration++
         seasonPending = false
         seasonBanner?.let { (it.parent as? ViewGroup)?.removeView(it) }
@@ -6092,7 +6175,7 @@ class MainActivity : Activity() {
         val current = detail ?: return
         val p = player ?: return
         if (episodeIndex == current.episodes.lastIndex && p.duration > 0 &&
-            p.currentPosition >= p.duration / 2 && p.isPlaying && !playError) offerNextSeason(current)
+            (p.currentPosition >= p.duration / 2 || p.duration - p.currentPosition <= 30_000) && p.isPlaying && !playError) offerNextSeason(current)
     }
 
     private fun updateSeasonBanner() {
@@ -6105,33 +6188,70 @@ class MainActivity : Activity() {
         if (offlinePlaybackEpisode > 0 || library.kidsMode || !library.seasonAutoplay || !library.autoNext || seasonSuppressed || seasonPending || !foreground) return
         seasonPending = true
         val token = ++seasonGeneration
-        work({ RelatedWorks.nextSeason(current.series, repository.related(current.series.id)) { repository.related(it) } }, { next ->
-            if (token != seasonGeneration || !foreground || detail?.series?.id != current.series.id) return@work
-            nextSeasonWork = next
-            if (next != null) {
-                val banner = text("本季结束后播放《${next.series.title}》 · 取消请按菜单键，或确认打开菜单", 13f).apply {
-                    setPadding(dp(14), dp(9), dp(14), dp(9))
-                    setSingleLine(true)
-                    ellipsize = TextUtils.TruncateAt.END
-                    background = TvStyle.shape(this@MainActivity, Color.argb(175, 12, 18, 28))
+        val scope = RequestScope()
+        seasonScope = scope
+        io.execute {
+            val result = runCatching {
+                scope.run {
+                    RequestScope.withDeadline(System.nanoTime() + TimeUnit.SECONDS.toNanos(8)) {
+                        RelatedWorks.nextSeason(current.series, repository.related(current.series.id)) { repository.related(it) }
+                    }
                 }
-                seasonBanner = banner
-                root.addView(banner, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM).apply {
-                    setMargins(dp(24), 0, dp(24), dp(20))
-                })
-                updateSeasonBanner()
             }
-        }, { if (token == seasonGeneration) nextSeasonWork = null })
+            main.post {
+                if (token != seasonGeneration || seasonScope !== scope) return@post
+                seasonScope = null
+                if (!foreground || screen != "player" || detail !== current) return@post
+                val next = result.getOrNull()
+                nextSeasonWork = next
+                if (waitingForSeason) {
+                    waitingForSeason = false
+                    if (player?.playbackState != Player.STATE_ENDED || pendingEpisodeTarget != null) return@post
+                    if (next != null) finishSeason(current)
+                    else if (!finishSeries(current)) {
+                        showPanel()
+                        playbackText.text = if (result.isFailure) "下一季查询失败，可在更多设置中选季" else "本季已结束"
+                    }
+                    return@post
+                }
+                if (next != null) {
+                    val banner = text("本季结束后播放《${next.series.title}》 · 取消请按菜单键，或确认打开菜单", 13f).apply {
+                        setPadding(dp(14), dp(9), dp(14), dp(9))
+                        setSingleLine(true)
+                        ellipsize = TextUtils.TruncateAt.END
+                        background = TvStyle.shape(this@MainActivity, Color.argb(175, 12, 18, 28))
+                    }
+                    seasonBanner = banner
+                    root.addView(banner, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM).apply {
+                        setMargins(dp(24), 0, dp(24), dp(20))
+                    })
+                    updateSeasonBanner()
+                }
+            }
+        }
     }
 
     private fun finishSeason(current: Detail): Boolean {
-        val next = nextSeasonWork ?: return false
         if (!foreground || seasonSuppressed || !library.seasonAutoplay || !library.autoNext ||
-            sleepStopped || pausedForLifecycle || detail?.series?.id != current.series.id) return false
+            library.kidsMode || offlinePlaybackEpisode > 0 || (handset && phoneFeed != null) ||
+            sleepStopped || pausedForLifecycle || detail !== current || episodeIndex != current.episodes.lastIndex) return false
+        // A seek to the end can overtake the background lookup or bypass prefetch altogether.
+        if (!seasonPending) offerNextSeason(current)
+        if (seasonScope != null) {
+            waitingForSeason = true
+            showPanel()
+            playbackText.text = "正在查找下一季…"
+            return true
+        }
+        val next = nextSeasonWork ?: return false
+        waitingForSeason = true
         val token = seasonGeneration
         playbackText.text = "正在加载下一季…"
         work({ repository.detail(next.series) }, { result ->
-            if (token == seasonGeneration && foreground && !seasonSuppressed) {
+            if (token == seasonGeneration && foreground && !seasonSuppressed && detail === current &&
+                player?.playbackState == Player.STATE_ENDED && pendingEpisodeTarget == null) {
+                // The outgoing player still points at the previous finale until playEpisode replaces it.
+                playbackReady = false
                 detailCloudProgress = null
                 detail = result
                 episodeIndex = 0
@@ -6220,6 +6340,7 @@ class MainActivity : Activity() {
     }
 
     private fun releasePlayer(keepPrepared: Boolean = false) {
+        rightKey.cancel()
         cancelNextSeason()
         cancelNextSeries()
         social.reset()
@@ -6384,6 +6505,9 @@ class MainActivity : Activity() {
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         val key = event.keyCode
+        if (screen == "player" && rightKey.handle(event,
+                key == KeyEvent.KEYCODE_DPAD_RIGHT && !playerControlsOpen() &&
+                    player?.isPlaying == true && library.seekSteps.boost > 0)) return true
         if (key in playerShortcutKeys) {
             if (event.action == KeyEvent.ACTION_UP) playerShortcutKeys.remove(key)
             // A fresh non-repeat down also handles remotes that lost an earlier up event.
@@ -6591,6 +6715,7 @@ class MainActivity : Activity() {
     }
 
     override fun onPause() {
+        rightKey.cancel()
         cancelEpisodeSwitch()
         playerShortcutKeys.clear()
         playerBackPress = null

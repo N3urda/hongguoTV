@@ -10,15 +10,17 @@ internal enum class VideoDecoderMode(val label: String) {
     SOFTWARE_ONLY("强制软件解码"),
 }
 
-internal data class SeekSteps(val tap: Int = 10, val hold: Int = 30) {
+internal data class SeekSteps(val tap: Int = 10, val hold: Int = 30, val boost: Int = 2) {
     fun millis(repeat: Int): Long = (if (repeat > 4) hold else tap) * 1000L
-    val label get() = "快进快退  ·  单按 ${tap} 秒 / 长按 ${hold} 秒"
+    val boostLabel get() = if (boost == 0) "连续快进" else "临时 ${boost}×"
+    val label get() = "快进快退  ·  单按 ${tap} 秒 / 长按右键 $boostLabel"
 
     companion object {
         val options = listOf(3, 5, 10, 15, 20, 30, 60)
         fun decode(values: Map<String, *>) = SeekSteps(
             (values["seekTap"] as? Int)?.takeIf { it in options } ?: 10,
             (values["seekHold"] as? Int)?.takeIf { it in options } ?: 30,
+            (values["rightBoost"] as? Int)?.takeIf { it in listOf(0, 2, 3) } ?: 2,
         )
     }
 }

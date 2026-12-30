@@ -129,6 +129,7 @@ class Library(context: Context) {
             viewing = viewing.copy(seekSteps = value)
             put("seekTap", value.tap)
             put("seekHold", value.hold)
+            put("rightBoost", value.boost)
         }
 
     internal var kidsMode: Boolean
