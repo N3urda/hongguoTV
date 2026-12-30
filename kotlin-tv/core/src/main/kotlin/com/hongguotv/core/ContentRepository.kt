@@ -422,7 +422,8 @@ constructor(
         playbackFailureGeneration++
     }
 
-    private fun router(url: String) = extractRouter(text(url)).getJSONObject("loaderData")
+    private fun router(url: String) = extractRouter(text(url)).optJSONObject("loaderData")
+        ?: throw WebsitePageException()
 
     private fun card(item: JSONObject): Series {
         val o = item.optJSONObject("video_data") ?: item
@@ -874,7 +875,7 @@ constructor(
         val o = try {
             router("$site/detail?series_id=$id")
                 .optJSONObject("detail_page")
-                ?.optJSONObject("seriesDetail") ?: throw IOException("剧集详情暂不可用")
+                ?.optJSONObject("seriesDetail") ?: throw WebsitePageException()
         } catch (error: IOException) {
             if (!error.isBlockedPage()) throw error
             RequestScope.ensureActive()
