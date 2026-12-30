@@ -28,6 +28,15 @@ class OfflineDownloadsTest {
         }
 
     @Test
+    fun episodePathsCannotLeaveOfflineDirectory() {
+        val other = File(context.filesDir, "other.mp4").apply { writeText("other") }
+        val cache = downloads
+        assertNull(cache.file("../other"))
+        cache.remove("../other")
+        assertEquals("other", other.readText())
+    }
+
+    @Test
     fun unfinishedDownloadIsNeitherPlayableNorReportedAsDone() {
         File(directory, "ep-1.part").apply {
             directory.mkdirs()

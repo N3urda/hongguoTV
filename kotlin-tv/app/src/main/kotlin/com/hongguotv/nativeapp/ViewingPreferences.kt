@@ -22,6 +22,7 @@ internal data class ViewingPreferences(
     val playbackRoute: PlaybackRouteTag = PlaybackRouteTag.AUTO,
     val seriesAutoplay: Boolean = false,
     val showNetworkSpeed: Boolean = false,
+    val kidsMode: Boolean = false,
     val egressMode: EgressMode = EgressMode.AUTO,
 ) {
     fun initialTab(): Int = startupPage
@@ -46,6 +47,7 @@ internal data class ViewingPreferences(
                 route,
                 values["seriesAutoplay"] as? Boolean ?: false,
                 values["showNetworkSpeed"] as? Boolean ?: false,
+                values["kidsMode"] as? Boolean ?: false,
                 egress,
             )
         }

@@ -526,11 +526,19 @@ constructor(
     private fun IOException.isBlockedPage() = this is WebsitePageException ||
         (this is ContentHttpException && (statusCode == 403 || statusCode == 444))
 
-    private fun appSearchAll(keyword: String, page: Int, type: ContentType?): CatalogPage {
+    /** Only the App search includes structured categories when the website is unavailable. */
+    fun kidsPage(page: Int): CatalogPage {
+        require(page in 1..100)
+        return RequestScope.withDeadline(System.nanoTime() + TimeUnit.SECONDS.toNanos(45)) {
+            appSearchAll(KidsCatalog.LABEL, page, null, kidsOnly = true)
+        }
+    }
+
+    private fun appSearchAll(keyword: String, page: Int, type: ContentType?, kidsOnly: Boolean = false): CatalogPage {
         val results = (type?.let { listOf(it) } ?: ContentType.entries).mapNotNull {
             RequestScope.ensureActive()
             try {
-                appSearch(keyword, page, it)
+                appSearch(keyword, page, it, kidsOnly)
             } catch (missing: SearchTabMissingException) {
                 if (type != null) throw missing
                 null
@@ -539,8 +547,9 @@ constructor(
             }
         }
         if (results.isEmpty()) throw SearchUnavailableException("搜索服务未提供短剧或漫剧，请稍后重试")
+        val items = results.flatMap { it.items }.distinctBy { it.id }
         return CatalogPage(
-            SearchPayload.prioritize(results.flatMap { it.items }.distinctBy { it.id }, keyword),
+            if (kidsOnly) items else SearchPayload.prioritize(items, keyword),
             results.any { it.hasMore },
         )
     }
@@ -576,7 +585,7 @@ constructor(
         return CatalogPage(items, rows.length() > 0 && page < 100 && more)
     }
 
-    private fun appSearch(keyword: String, page: Int, type: ContentType): CatalogPage {
+    private fun appSearch(keyword: String, page: Int, type: ContentType, kidsOnly: Boolean = false): CatalogPage {
         RequestScope.ensureActive()
         val identity = playbackSession.profile(searchHttp)
         val values = identity.values.toMutableMap()
@@ -623,7 +632,7 @@ constructor(
             if (identity.cookie.isNotBlank()) header("Cookie", identity.cookie)
         }
         val result = try {
-            SearchPayload.parse(fetchOnce(request, searchHttp, refreshTicket = false), type, keyword)
+            SearchPayload.parse(fetchOnce(request, searchHttp, refreshTicket = false), type, keyword, kidsOnly)
         } catch (missing: SearchTabMissingException) {
             rememberSearchCursor(type, keyword, page, SearchCursor("", "", null, clock(), false, identity))
             throw missing

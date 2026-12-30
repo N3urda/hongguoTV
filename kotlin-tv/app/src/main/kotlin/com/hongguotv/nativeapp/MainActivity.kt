@@ -66,6 +66,81 @@ class MainActivity : Activity() {
             features.hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN)
     }
     private val repository = ContentRepository(playbackSession = PlaybackDeviceSession.shared)
+    private val kidsCatalog = KidsCatalogPage(repository)
+    private var kidsGrid: ContinuousCatalogView? = null
+
+    private fun setKidsMode(enabled: Boolean) {
+        library.kidsMode = enabled
+        kidsCatalog.reset()
+        if (enabled) phoneConsole.stop() else phoneConsole.resume()
+        detailTrail.clear()
+        phoneSettingsOpen = !enabled
+        favoriteMonitor.stop()
+        tvTools.close()
+        releasePlayer()
+        detail = null
+        pendingDetail = null
+        collection = null
+        tab = if (enabled) 0 else 6
+        showCatalog(load = !enabled)
+    }
+
+    private fun showKidsCatalog(focus: Boolean = false) {
+        invalidatePage()
+        releaseCatalogViews()
+        initialCatalogPending = false
+        restoreStoppedPage = false
+        screen = "kids"
+        val body = base()
+        val heading = row()
+        heading.addView(text("儿童模式 · 少儿短剧", 22f), lp(0, -2).apply { weight = 1f })
+        val exit = addButton(heading, "关闭儿童模式") {
+            tvTools.confirm("关闭儿童模式", "关闭后将恢复普通内容。", currentFocus) { setKidsMode(false) }
+        }
+        body.addView(heading)
+        val browser = ContinuousCatalogView(
+            this,
+            if (widthDp() < 800) 3 else if (widthDp() < 1200) 4 else 6,
+            exit,
+            { item, recycled ->
+                val card = recycled as? CatalogPosterCard ?: CatalogPosterCard(this)
+                card.show(item)
+                loadCover(card.image, item.cover)
+                card
+            },
+            { _ -> Unit },
+            { item -> openDetail(item, false) },
+            { item, anchor -> kidsQuickActions(item, anchor) },
+            { loadKidsPage() },
+        )
+        kidsGrid = browser
+        body.addView(browser, lp(-1, 0).apply { weight = 1f })
+        browser.show(kidsCatalog.items, kidsCatalog.canLoadMore())
+        browser.useRemoteNavigation()
+        if (kidsCatalog.items.isEmpty()) loadKidsPage()
+        if (focus) browser.enter() else exit.requestFocus()
+    }
+
+    private fun loadKidsPage() {
+        val browser = kidsGrid ?: return
+        val request = kidsCatalog.request() ?: return
+        work(
+            request,
+            { result ->
+                if (screen == "kids" && kidsGrid === browser) {
+                    kidsCatalog.append(result)
+                    browser.append(kidsCatalog.items, kidsCatalog.canLoadMore())
+                }
+            },
+            { browser.fail(it) },
+        )
+    }
+
+    private fun kidsQuickActions(item: Series, anchor: View) {
+        tvTools.choose(item.title, listOf("播放", "返回"), anchor, { choice ->
+            if (choice == 0) openDetail(item, false)
+        }, compact = true)
+    }
     private var phoneSettingsOpen = false
     private var phoneFeed: PhoneFeed? = null
     private var phoneFeedRequest: Any? = null
@@ -126,6 +201,7 @@ class MainActivity : Activity() {
     }
 
     private fun phoneControl(body: JSONObject): JSONObject {
+        if (!library.isLoaded || library.kidsMode) return JSONObject().put("active", false)
         val action = body.getString("action")
         val active = screen == "player" && detail != null
         if (action == "status") return JSONObject()
@@ -540,13 +616,7 @@ class MainActivity : Activity() {
     private var playingLocal = false
     // 断网续播时详情页不可用，只能从下载元数据还原真实集数。
     private var offlinePlaybackEpisode = 0
-    private val offline by lazy {
-        OfflineDownloads(this, repository.http).also { downloads ->
-            downloads.onComplete = {
-                Toast.makeText(this, "离线缓存已完成，断网也能播放", Toast.LENGTH_SHORT).show()
-            }
-        }
-    }
+    private val offline by lazy { OfflineDownloads.shared(applicationContext, repository.http) }
     private var playbackReady = false
     private var pausedForLifecycle = false
     private lateinit var hud: LinearLayout
@@ -888,7 +958,10 @@ class MainActivity : Activity() {
             if (!isDestroyed && foreground) {
                 showCatalog(load = true)
                 refreshAccountSection()
-                favoriteMonitor.check()
+                if (!library.kidsMode) {
+                    phoneConsole.resume()
+                    favoriteMonitor.check()
+                }
             }
         }
     }
@@ -954,6 +1027,8 @@ class MainActivity : Activity() {
     }
 
     private fun releaseCatalogViews() {
+        kidsGrid?.close()
+        kidsGrid = null
         producerDialog?.close()
         producerDialog = null
         settingsAccountStatus = null
@@ -1345,6 +1420,7 @@ class MainActivity : Activity() {
         focusNav: Boolean = false,
         focusType: Boolean = false,
     ) {
+        if (library.kidsMode) return showKidsCatalog()
         if (handset) {
             showPhoneCatalog()
             return
@@ -2748,6 +2824,7 @@ class MainActivity : Activity() {
                     main.post(offlineTick)
                     toggle("常驻播放进度", library.alwaysShowProgress) { library.alwaysShowProgress = it }
                     toggle("显示网速", library.showNetworkSpeed) { library.showNetworkSpeed = it }
+                    toggle("儿童模式", library.kidsMode, ::setKidsMode)
                     toggle("自动连播", library.autoNext) { library.autoNext = it }
                     toggle("跨季自动连播（需开启自动连播）", library.seasonAutoplay) { library.seasonAutoplay = it }
                     toggle("看完整部后自动接相关剧单下一部（需开启自动连播）", library.seriesAutoplay) { library.seriesAutoplay = it }
@@ -2947,6 +3024,7 @@ class MainActivity : Activity() {
         fromHome: Boolean = false,
         fromPhone: Boolean = false,
     ) {
+        if (library.kidsMode && (fromPhone || !kidsCatalog.allows(series.id))) return
         if (handset && screen == "phone") phoneUi.rememberPosition()
         val trial = if (fromHome && resume) homeFeed?.currentPlayback(series.id) else null
         val trialEpisodeId = trial?.episodeId
@@ -3061,6 +3139,20 @@ class MainActivity : Activity() {
         releaseCatalogViews()
         screen = "detail"
         val data = detail ?: return showCatalog()
+        if (library.kidsMode) {
+            if (!kidsCatalog.allows(data.series.id)) return showCatalog()
+            val body = base(data.series.title)
+            group = group.coerceIn(0, data.episodes.lastIndex.coerceAtLeast(0) / 20)
+            val selector = EpisodeSelectorView(
+                this, data.episodes.size, episodeIndex, group, 0, false,
+                onGroup = { group = it; showDetail(false) },
+                onJump = { focused, anchor -> tvTools.episodePicker(data.episodes.size, focused, anchor, ::playSelectedEpisode) },
+                onSelect = ::playSelectedEpisode,
+            )
+            body.addView(selector)
+            selector.episodes.firstOrNull()?.requestFocus()
+            return
+        }
         if (handset) {
             requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
             setViewingSystemBars(immersive = false)
@@ -3360,6 +3452,7 @@ class MainActivity : Activity() {
         updater.interrupt()
         social.reset()
         val data = detail ?: return
+        if (library.kidsMode && !kidsCatalog.allows(data.series.id)) return
         val feedPlayer = handset && phoneFeed != null
         if (nextSeriesFor != null && nextSeriesFor != data.series.id) cancelNextSeries()
         var playbackStarted = android.os.SystemClock.elapsedRealtime()
@@ -3507,7 +3600,7 @@ class MainActivity : Activity() {
                 visibility = View.GONE
             }
             root.addView(seekHint, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
-            social.attach(root)
+            if (!library.kidsMode) social.attach(root)
             playbackStatus = column().apply {
                 gravity = Gravity.END
                 playbackClock = TextClock(this@MainActivity).apply {
@@ -3621,7 +3714,10 @@ class MainActivity : Activity() {
                 if (remaining <= 0) throw java.net.SocketTimeoutException("播放准备超时")
                 RequestScope.withDeadline(System.nanoTime() + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(remaining)) {
                     // 已离线缓存：完全跳过网络取流，断网也能直接播放。
-                    if (offline.file(requestedId) != null) null
+                    if (offline.file(requestedId) != null) {
+                        prefetched?.video?.close()
+                        null
+                    }
                     else {
                         val prepared =
                             prefetched
@@ -3788,7 +3884,7 @@ class MainActivity : Activity() {
                 val source = when {
                     local != null -> localSource(local, requestedId)
                     remote != null -> episodeSource(remote, requestedId)
-                    else -> throw java.io.IOException("视频源已失效")
+                    else -> { playerFailure(java.io.IOException("视频源已失效")); return@work }
                 }
                 p.setMediaSource(source)
                 p.seekTo(position.coerceAtLeast(0))
@@ -4140,6 +4236,8 @@ class MainActivity : Activity() {
             automaticEpisodeAt = android.os.SystemClock.uptimeMillis()
         }
         episodeIndex = queuedEpisode
+        playbackEpisodeId = data.episodes[episodeIndex]
+        playingLocal = offline.file(playbackEpisodeId) != null
         group = episodeIndex / 20
         queuedNext = null
         queuedHttp = null
@@ -5489,10 +5587,12 @@ class MainActivity : Activity() {
         speed = item(primary, "倍速 ${PlaybackSpeed.label(library.playbackSpeed)}", "speed") { showSpeedPicker(speed) }
         lateinit var qualityButton: TextView
         qualityButton = item(primary, "清晰度", "quality") { showQualityPicker(qualityButton, true) }
-        lateinit var danmaku: TextView
-        danmaku = item(secondary, "弹幕设置", "danmaku") { social.settings(danmaku) }
-        lateinit var comments: TextView
-        comments = item(secondary, "本集评论", "comments") { social.showComments(comments) }
+        if (!library.kidsMode) {
+            lateinit var danmaku: TextView
+            danmaku = item(secondary, "弹幕设置", "danmaku") { social.settings(danmaku) }
+            lateinit var comments: TextView
+            comments = item(secondary, "本集评论", "comments") { social.showComments(comments) }
+        }
         lateinit var more: TextView
         more = item(secondary, "更多设置", "playback-settings") { showPlaybackSettings(more) }
         val upcoming = nextSeriesCandidate
@@ -5506,7 +5606,7 @@ class MainActivity : Activity() {
                     releasePlayer()
                     openDetail(upcoming, resume = true, fromRelated = true)
                 }.apply { tag = "play-next-series" }
-                if (library.seriesAutoplay && library.autoNext) {
+                if (!library.kidsMode && library.seriesAutoplay && library.autoNext) {
                     addButton(seasonal, "取消本次接播") {
                         suppressedNextSeriesId = detail?.series?.id
                         cancelNextSeries()
@@ -5644,10 +5744,12 @@ class MainActivity : Activity() {
         }
         lateinit var speed: TextView
         speed = control(playback, "倍速 ${PlaybackSpeed.label(library.playbackSpeed)}", "speed") { showSpeedPicker(speed) }
-        lateinit var danmaku: TextView
-        danmaku = control(actions, "弹幕设置", "danmaku") { social.settings(danmaku, touch = true) }
-        lateinit var comments: TextView
-        comments = control(actions, "本集评论", "comments") { social.showComments(comments) }
+        if (!library.kidsMode) {
+            lateinit var danmaku: TextView
+            danmaku = control(actions, "弹幕设置", "danmaku") { social.settings(danmaku, touch = true) }
+            lateinit var comments: TextView
+            comments = control(actions, "本集评论", "comments") { social.showComments(comments) }
+        }
         lateinit var more: TextView
         more = control(actions, "播放设置", "playback-settings") { showPlaybackSettings(more) }
         showHud()
@@ -5674,7 +5776,6 @@ class MainActivity : Activity() {
             add("画面 ${library.frameMode.label}" to { showFramePicker(anchor, true) })
             add("定时 ${sleepTimer.label()}" to { showSleepPicker(anchor) })
             add("从头播放" to { seekTo(0); hidePanel() })
-            add(offlineMenuLabel() to { togglePlaybackOffline(); showPlaybackSettings(anchor) })
             add("高级设置" to { showAdvancedPlaybackSettings(anchor) })
             if (!handset) add("画面旋转 ${library.videoRotation}°" to { showRotationPicker(anchor) })
             add("常驻播放进度 ${if (library.alwaysShowProgress) "开启" else "关闭"}" to {
@@ -5699,6 +5800,7 @@ class MainActivity : Activity() {
                 updatePlaybackNetworkSpeed(android.os.SystemClock.elapsedRealtime())
                 showPlaybackSettings(anchor)
             })
+            add(offlineMenuLabel() to { togglePlaybackOffline(); showPlaybackSettings(anchor) })
             if (handset && phoneFeed == null) add("返回剧集详情" to { returnToDetail(true) })
         }
         tvTools.choose("更多设置", choices.map { it.first }, anchor, { choice ->
@@ -5961,7 +6063,7 @@ class MainActivity : Activity() {
 
     private fun offerNextSeason(current: Detail) {
         if (handset && phoneFeed != null) return
-        if (!library.seasonAutoplay || !library.autoNext || seasonSuppressed || seasonPending || !foreground) return
+        if (library.kidsMode || !library.seasonAutoplay || !library.autoNext || seasonSuppressed || seasonPending || !foreground) return
         seasonPending = true
         val token = ++seasonGeneration
         work({ RelatedWorks.nextSeason(current.series, repository.related(current.series.id)) { repository.related(it) } }, { next ->
@@ -6018,7 +6120,7 @@ class MainActivity : Activity() {
     private fun maybePrepareSeries() {
         val current = detail ?: return
         val p = player ?: return
-        if (!library.seriesAutoplay || !library.autoNext || !foreground || screen != "player" ||
+        if (library.kidsMode || !library.seriesAutoplay || !library.autoNext || !foreground || screen != "player" ||
             !playbackReady || waitingForFirstFrame || playError || pendingEpisodeTarget != null ||
             suppressedNextSeriesId == current.series.id
         ) return
@@ -6069,7 +6171,7 @@ class MainActivity : Activity() {
     /** 整部播完且跨季没有接手时，继续播放相关剧单中的候选。 */
     private fun finishSeries(current: Detail): Boolean {
         val next = nextSeriesCandidate ?: return false
-        if (!library.seriesAutoplay || !library.autoNext || seasonSuppressed ||
+        if (library.kidsMode || !library.seriesAutoplay || !library.autoNext || seasonSuppressed ||
             !foreground || sleepStopped || pausedForLifecycle ||
             suppressedNextSeriesId == current.series.id || alreadyFinished(next) ||
             detail?.series?.id != current.series.id) return false
@@ -6151,6 +6253,10 @@ class MainActivity : Activity() {
     private fun goBack() {
         if (!library.isLoaded) {
             finish()
+            return
+        }
+        if (screen == "kids") {
+            tvTools.confirm("退出hongguoTV", "确定退出？", currentFocus) { finish() }
             return
         }
         if (handset && screen == "phone-feed") {
@@ -6388,7 +6494,7 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
-        phoneConsole.resume()
+        if (library.isLoaded && !library.kidsMode) phoneConsole.resume()
         foreground = true
         startGradualPreloading()
         gradualPreloader?.resume()

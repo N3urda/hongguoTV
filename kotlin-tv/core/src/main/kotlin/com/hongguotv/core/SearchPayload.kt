@@ -17,7 +17,7 @@ internal object SearchPayload {
     data class Page(val items: List<Series>, val hasMore: Boolean, val searchId: String,
                     val passback: String, val nextOffset: Int?)
 
-    fun parse(body: String, type: ContentType, keyword: String): Page {
+    fun parse(body: String, type: ContentType, keyword: String, kidsOnly: Boolean = false): Page {
         if (body.isBlank()) throw SearchUnavailableException("搜索服务返回空内容，请稍后重试；这不一定是电视网络故障")
         val data = try { JSONObject(body.removePrefix("\uFEFF")) }
             catch (e: Exception) { throw SearchUnavailableException("搜索服务返回了无法识别的内容，请稍后重试", e) }
@@ -53,9 +53,19 @@ internal object SearchPayload {
                         }.ifEmpty { row.str("cell_name") })
                     if (!id.matches(Regex("[0-9]{1,30}")) || title.isBlank()) continue
                     val count = video.optInt("episode_cnt")
+                    // The title and recommendation text are not category evidence.
+                    val tags = if (kidsOnly) {
+                        val categories = when (val schema = video.opt("category_schema")) {
+                            is JSONArray -> schema
+                            is String -> runCatching { JSONArray(schema) }.getOrNull()
+                            else -> null
+                        } ?: continue
+                        if (categories.objects().none { it.str("name").trim() == KidsCatalog.LABEL }) continue
+                        KidsCatalog.LABEL
+                    } else video.str("sub_title")
                     items += Series(id, title, cleanUrl(video.str("cover").ifEmpty { video.str("cover_url") }.ifEmpty { video.str("series_cover") }),
                         video.str("video_desc").ifEmpty { video.str("series_intro") },
-                        if (count > 0) "全 $count 集" else video.str("rec_text"), video.str("sub_title"))
+                        if (count > 0) "全 $count 集" else video.str("rec_text"), tags)
                 }
             }
         }
@@ -65,7 +75,8 @@ internal object SearchPayload {
             is String -> raw == "1" || raw.equals("true", ignoreCase = true)
             else -> false
         }
-        return Page(prioritize(items.distinctBy { it.id }, keyword), more,
+        val unique = items.distinctBy { it.id }
+        return Page(if (kidsOnly) unique else prioritize(unique, keyword), more,
             tab.str("search_id"), tab.str("passback"), tab.str("next_offset").toIntOrNull()?.takeIf { it >= 0 })
     }
 

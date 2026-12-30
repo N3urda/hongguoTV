@@ -123,6 +123,14 @@ class Library(context: Context) {
             viewing = viewing.copy(clockMode = value.coerceIn(0, 2))
             put("clockMode", viewing.clockMode)
         }
+    internal var kidsMode: Boolean
+        get() = viewing.kidsMode
+        set(value) {
+            if (value == viewing.kidsMode) return
+            viewing = viewing.copy(kidsMode = value)
+            put("kidsMode", value)
+            flush()
+        }
     fun initialTab() = viewing.initialTab()
 
     private val homes = mutableMapOf<ContentType, CatalogPage>()

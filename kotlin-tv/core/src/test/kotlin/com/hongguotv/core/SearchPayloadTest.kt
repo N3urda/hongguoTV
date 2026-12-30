@@ -12,6 +12,18 @@ class SearchPayloadTest {
     private fun body(rows: JSONArray, more: Any = false) = JSONObject().put("code", 0)
         .put("search_tabs", JSONArray().put(JSONObject().put("tab_type", 19).put("data", rows).put("has_more", more)))
 
+    @Test fun kidsSearchRequiresExplicitCategoryEvenWhenTitleOrSubtitleMatches() {
+        val videos = JSONArray()
+            .put(video("123", "动画故事").put("category_schema", JSONArray().put(JSONObject().put("name", "少儿"))))
+            .put(video("126", "儿歌").put("category_schema", """[{"name":"少儿"}]"""))
+            .put(video("124", "少儿").put("sub_title", "少儿"))
+            .put(video("125", "少儿剧").put("category_schema", JSONArray().put(JSONObject().put("name", "少儿不宜"))))
+        val rows = JSONArray().put(JSONObject().put("video_data", videos))
+        val result = SearchPayload.parse(body(rows, true).toString(), ContentType.COMIC, "少儿", kidsOnly = true)
+        assertEquals(listOf("123", "126"), result.items.map { it.id })
+        assertTrue(result.hasMore)
+    }
+
     @Test fun everySeasonInOneCellIsReturnedWithItsOwnTitle() {
         val row = JSONObject().put("search_high_light", JSONObject().put("title", JSONObject().put("text", "大佬，你该出手了")))
             .put("video_data", JSONArray().put(video("123", "大佬，你该出手了第四季")).put(video("124", "大佬，你该出手了第五季")))

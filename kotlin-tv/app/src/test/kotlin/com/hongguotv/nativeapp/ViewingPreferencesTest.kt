@@ -5,6 +5,12 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ViewingPreferencesTest {
+    @Test fun kidsModeRequiresExplicitOptIn() {
+        assertFalse(ViewingPreferences.decode(emptyMap<String, Any>()).kidsMode)
+        assertFalse(ViewingPreferences.decode(mapOf("kidsMode" to "true")).kidsMode)
+        assertTrue(ViewingPreferences.decode(mapOf("kidsMode" to true)).kidsMode)
+    }
+
     @Test fun preservesLegacySoftwareDecodingAndPrefersAnExplicitMode() {
         assertEquals(VideoDecoderMode.AUTOMATIC, ViewingPreferences.decode(emptyMap<String, Any>()).videoDecoderMode)
         assertEquals(VideoDecoderMode.SOFTWARE_ONLY, ViewingPreferences.decode(mapOf("forceSoftwareDecoding" to true)).videoDecoderMode)

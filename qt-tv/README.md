@@ -29,3 +29,17 @@ export JAVA_HOME=$(/usr/libexec/java_home -v 21)
 ## 来源与许可
 
 参见 [GPL-3.0](licenses/GPL-3.0-only.txt) 和[第三方声明](THIRD_PARTY_NOTICES.md)。
+
+## 分模块验证
+
+在仓库根目录运行。桥接测试使用 JDK 17，原生测试需要 Qt Quick 和 Qt Test。下面的检查不会生成或发布 Android 安装包。
+
+```sh
+./kotlin-tv/gradlew -p kotlin-tv :qt-bridge:test :qt-bridge:qtJars
+qmltestrunner -platform offscreen -input qt-tv/experiments/qt-quick/tests/qml
+cmake -S qt-tv/experiments/qt-quick/tests/native -B work/tv/native-tests
+cmake --build work/tv/native-tests
+ctest --test-dir work/tv/native-tests --output-on-failure
+```
+
+简繁转换默认读取仓库内的示例。可用环境变量 `HONGGUO_CONTENT_VECTORS` 指定外部对照数据。
