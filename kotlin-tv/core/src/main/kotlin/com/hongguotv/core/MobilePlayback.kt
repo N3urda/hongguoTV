@@ -52,7 +52,6 @@ internal object MobilePlayback {
             "device_id" to device.getValue("device_id"))
 
     /** The player GET also requires v5, including MD5(empty) rather than a zero body digest.
-     * Wire profile verified against hongguo-drama 92df757 and hongguo-tv 9e7386f.
      */
     fun videoTabRequest(id: String, device: Map<String, String>, host: String, now: Long,
                         signing: MobilePlaybackSigner = signer): Request.Builder {

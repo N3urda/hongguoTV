@@ -772,12 +772,52 @@ constructor(
             else Detail(series, directoryEpisodes(series.id, minimum))
     }
 
-    private fun fetchDetail(id: String, selected: Series = Series(id, "")): Detail {
+    fun actorWorks(id: String): List<Series> {
+        require(id.matches(Regex("[0-9]{1,30}")))
+        val works = router("$site/character/$id").getJSONObject("character_(id)/page").getJSONArray("videoList")
+        return (0 until works.length()).map { card(works.getJSONObject(it)) }.filter { it.id.isNotBlank() }
+    }
+
+    fun detailWithExtras(id: String): Pair<Detail, JSONObject> {
+        val extras = JSONObject()
+        return fetchDetail(id, extras = extras) to extras
+    }
+
+    private fun collectExtras(page: JSONObject, o: JSONObject, extra: JSONObject) {
+        val social = page.optJSONObject("seriesSocialInfo")
+        val rating = social?.optDouble("rating",0.0)?.takeIf { it > 0 } ?: o.optDouble("score",o.optDouble("rating",0.0))
+        social?.optJSONObject("reviews")?.optJSONArray("reviews")?.let { rows ->
+            val reviews = JSONArray()
+            for (i in 0 until minOf(rows.length(),30)) {
+                val row = rows.optJSONObject(i) ?: continue
+                val content = row.str("content").ifBlank { row.str("text") }
+                if (content.isNotBlank()) reviews.put(JSONObject().put("text",content)
+                    .put("name",row.optJSONObject("user")?.str("name") ?: row.str("user_name")))
+            }
+            extra.put("reviews",reviews)
+        }
+        if (rating > 0) extra.put("score",rating)
+        val actors = o.optJSONArray("actor_list") ?: o.optJSONArray("actors")
+        if (actors != null) {
+            val cast = JSONArray()
+            for (i in 0 until actors.length()) {
+                val actor = actors.optJSONObject(i) ?: continue
+                val actorId = actor.str("actor_id").ifBlank { actor.str("id") }
+                val name = actor.str("name").ifBlank { actor.str("actor_name") }
+                if (actorId.isNotBlank() && name.isNotBlank())
+                    cast.put(JSONObject().put("id",actorId).put("name",name))
+            }
+            extra.put("actors",cast)
+        }
+    }
+
+    private fun fetchDetail(id: String, selected: Series = Series(id, ""), extras: JSONObject? = null): Detail {
         require(id.matches(Regex("[0-9]{1,30}")))
         val o = try {
-            router("$site/detail?series_id=$id")
-                .optJSONObject("detail_page")
-                ?.optJSONObject("seriesDetail") ?: throw WebsitePageException()
+            val page = router("$site/detail?series_id=$id").optJSONObject("detail_page") ?: throw WebsitePageException()
+            val info = page.optJSONObject("seriesDetail") ?: throw WebsitePageException()
+            if (extras != null) collectExtras(page, info, extras)
+            info
         } catch (error: IOException) {
             if (!error.isBlockedPage()) throw error
             RequestScope.ensureActive()

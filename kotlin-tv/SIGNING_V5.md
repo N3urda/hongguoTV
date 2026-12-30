@@ -66,11 +66,7 @@ The existing shared deadline, cancellation, exact-episode parsing, backoff and
 foreground-only fallback remain in effect. Catalog and legacy diagnostics retain
 their separate signing paths.
 
-Protocol references are GPL-3.0 implementations derived from this project's v5
-signer, with later video-tab fixes:
-
-- [hongguo-drama 92df757](https://github.com/jackotom/hongguo-drama/blob/92df757ed7be8ea658ee274a6a429b77f49e54e8/src/native/app-source.js)
-- [hongguo-tv 9e7386f](https://github.com/aston314/hongguo-tv/blob/9e7386f1dab840e64779b475a7d2bb5e59ab776f/webos/service/mobile-playback-v5.js)
+For protocol references and attribution, see [NOTICE.md](NOTICE.md).
 
 Regression checks cover the v5 wire version and empty-body digest branch on the
 actual production fallback, shared identity/profile, omitted POST headers,

@@ -8,3 +8,4 @@ if (requestsDesktop || providers.gradleProperty("includeDesktop").isPresent) {
     includeBuild(".")
     includeBuild("app-desktop")
 }
+include(":qt-bridge")

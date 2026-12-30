@@ -1,0 +1,16 @@
+{
+  "repository": "https://github.com/chabandou/poise-android",
+  "commit": "2014cd0d06b2effa24b1ab1c95013f785f38dc80",
+  "model_upstream": "https://github.com/Xiaobin-Rong/gtcrn",
+  "weights_sha256": "4db48ff819e5ac18f5ccad1dfdce0968dde1a209c0cbbf9f24ba9dc4d9f48ded",
+  "files_unmodified": true,
+  "model_license": "MODEL_LICENSE",
+  "source_files": [
+    "gtcrn.cpp",
+    "gtcrn.h",
+    "nn.h",
+    "stft.cpp",
+    "stft.h"
+  ],
+  "onnx_sha256": "f70967043dfc8dcf8af1c82fc21f6f29868b2eedc16c817016733bf560f64e9e"
+}

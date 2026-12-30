@@ -11,6 +11,8 @@
 
 两者 v5 签名均注明源自 N3urda/hongguoTV `18c37c2`（原始基础 drpys `22261ad`）。本次继续使用现有 Kotlin 签名器，补齐备用 GET 的 v5 请求形态；原作者声明与 GPL-3.0-only 许可保留。
 
+Qt 电视端早期版本也参考过上述第二项的代码与数据格式（GPL-3.0）。
+
 本地播放兼容修改参考 FanchangWang 的 GPL-3.0 项目贡献：
 https://github.com/N3urda/hongguoTV/pull/22 。播放请求使用独立设备标识和无签名请求，复用本项目原有的响应大小限制、请求取消及媒体解析逻辑。
 

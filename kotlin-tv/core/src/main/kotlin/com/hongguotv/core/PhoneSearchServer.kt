@@ -27,6 +27,7 @@ class PhoneSearchServer(
     private val inputPlaceholder: String = "输入剧名或关键词",
     private val extraFieldLabel: String? = null,
     private val extraFieldPlaceholder: String? = null,
+    private val repeatSearch: Boolean = false,
 ) : Closeable {
     private val stopped = AtomicBoolean(false)
     private val consumed = AtomicBoolean(false)
@@ -166,7 +167,7 @@ class PhoneSearchServer(
         try {
             respond(socket, 200, "<h1>已发送到电视</h1><p>请回到电视查看结果。</p>")
         } finally {
-            close()
+            if (repeatSearch) consumed.set(false) else close()
             onQuery(query, extra)
         }
     }

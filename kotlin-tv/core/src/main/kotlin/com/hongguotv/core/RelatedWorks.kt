@@ -63,6 +63,11 @@ object RelatedWorks {
     private fun stem(title: String) = (marker(title)?.first ?: title.trim())
         .replace(Regex("[\\p{P}\\p{Z}\\s]"), "")
 
+    fun seasonIndex(series: Series): Int = marker(series.title.trim())?.second ?: 1
+
+    fun sameSeries(current: Series, work: RelatedWork): Boolean =
+        stem(current.title).isNotBlank() && stem(current.title) == stem(work.series.title)
+
     fun ordered(current: Series, rows: List<RelatedWork>): List<RelatedWork> = rows.sortedWith(
         compareBy<RelatedWork> { if (stem(it.series.title) == stem(current.title)) 0 else 1 }
             .thenBy { stem(it.series.title) }
