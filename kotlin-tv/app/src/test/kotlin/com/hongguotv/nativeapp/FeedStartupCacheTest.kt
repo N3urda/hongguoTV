@@ -14,11 +14,20 @@ import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [26])
-@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 class FeedStartupCacheTest {
+    // Robolectric swaps the codec list between tests, while both caches survive in the SDK sandbox.
+    @org.junit.After
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    fun clearCodecCaches() {
+        androidx.media3.exoplayer.mediacodec.MediaCodecUtil.clearDecoderInfoCache()
+        org.robolectric.util.ReflectionHelpers.getStaticField<MutableMap<String, Boolean>>(
+            CodecCapabilities::class.java, "verdicts"
+        ).clear()
+    }
+
     @org.junit.Before
     fun installAvcDecoderForMediaFixtures() {
-        clearDecoderProbeCaches()
+        clearCodecCaches()
         val capabilities = android.media.MediaCodecInfo.CodecCapabilities.createFromProfileLevel(
             "video/avc", android.media.MediaCodecInfo.CodecProfileLevel.AVCProfileHigh,
             android.media.MediaCodecInfo.CodecProfileLevel.AVCLevel51,
@@ -27,16 +36,6 @@ class FeedStartupCacheTest {
             org.robolectric.shadows.MediaCodecInfoBuilder.newBuilder()
                 .setName("OMX.google.h264.decoder").setIsEncoder(false).setCapabilities(capabilities).build()
         )
-    }
-
-    // Other tests deliberately probe devices with no decoder. Do not reuse those
-    // cached results after installing this fixture's AVC decoder (or leak ours).
-    @org.junit.After
-    fun clearDecoderProbeCaches() {
-        androidx.media3.exoplayer.mediacodec.MediaCodecUtil.clearDecoderInfoCache()
-        val field = CodecCapabilities::class.java.getDeclaredField("verdicts").apply { isAccessible = true }
-        val verdicts = field.get(null) as MutableMap<*, *>
-        synchronized(verdicts) { verdicts.clear() }
     }
 
     private fun session() = PlaybackDeviceSession { DeviceRegister.Registered("333", "444") }

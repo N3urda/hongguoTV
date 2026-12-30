@@ -6136,10 +6136,14 @@ class MainActivity : Activity() {
                     KeyEvent.ACTION_UP -> {
                         val press = playerBackPress
                         if (press != null && event.deviceId == press.deviceId && event.source == press.source) {
-                            // The HDMI-CEC service can timestamp the release independently of the press.
-                            val cecRelease = event.isFromSource(InputDevice.SOURCE_HDMI) &&
-                                event.downTime == event.eventTime && event.eventTime >= press.downTime
-                            if (event.downTime == press.downTime || cecRelease) {
+                            // CEC and some TV remote drivers timestamp each edge independently.
+                            val separateRelease = event.downTime == event.eventTime &&
+                                event.eventTime >= press.downTime &&
+                                (event.isFromSource(InputDevice.SOURCE_HDMI) ||
+                                    (event.isFromSource(InputDevice.SOURCE_KEYBOARD) &&
+                                        event.flags and KeyEvent.FLAG_FROM_SYSTEM != 0 &&
+                                        event.eventTime - press.downTime <= 2000L))
+                            if (event.downTime == press.downTime || separateRelease) {
                                 playerBackPress = null
                                 if (!event.isCanceled) goBack()
                             }
