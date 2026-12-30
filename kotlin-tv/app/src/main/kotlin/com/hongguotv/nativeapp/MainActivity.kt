@@ -85,6 +85,103 @@ class MainActivity : Activity() {
         showCatalog(load = !enabled)
     }
 
+    private var seniorGrid: ContinuousCatalogView? = null
+    private var seniorTab = 0
+    private var seniorPage = 0
+    private val seniorItems = mutableListOf<Series>()
+    private var seniorMore = true
+    private var seniorPosition: ContinuousCatalogView.Position? = null
+    private var seniorHeader: View? = null
+
+    private fun setSeniorMode(enabled: Boolean) {
+        library.seniorMode = enabled
+        seniorPosition = null
+        seniorItems.clear()
+        seniorPage = 0
+        seniorMore = true
+        seniorTab = 0
+        if (!enabled) {
+            tab = 6
+            settingsGroup = 2
+        }
+        showCatalog()
+    }
+
+    private fun showSeniorCatalog() {
+        invalidatePage()
+        releaseCatalogViews()
+        initialCatalogPending = false
+        restoreStoppedPage = false
+        detailTrail.clear()
+        pendingDetail = null
+        screen = "senior"
+        val body = base()
+        val heading = row()
+        body.addView(heading)
+        val categories = listOf(DramaCategory.REAL, DramaCategory.COMIC, DramaCategory.AI)
+        val tabs = categories.map { it.label } + listOf("继续看", "收藏")
+        tabs.forEachIndexed { index, label ->
+            val entry = addButton(heading, label, index == seniorTab) {
+                if (index == seniorTab) seniorGrid?.enter()
+                else {
+                    seniorTab = index
+                    seniorPage = 0
+                    seniorItems.clear()
+                    seniorMore = true
+                    seniorPosition = null
+                    showSeniorCatalog()
+                }
+            }
+            entry.textSize = 20f
+            if (index == seniorTab) seniorHeader = entry
+        }
+        addButton(heading, "普通模式") {
+            tvTools.confirm("退出长辈模式", "恢复普通首页和完整设置？", currentFocus) { setSeniorMode(false) }
+        }.textSize = 18f
+        val header = checkNotNull(seniorHeader)
+        val category = categories.getOrNull(seniorTab)
+        if (category == null) {
+            seniorItems.clear()
+            seniorItems.addAll(if (seniorTab == 3) library.history().map { it.series } else library.favorites())
+            seniorMore = false
+        }
+        lateinit var browser: ContinuousCatalogView
+        fun open(item: Series, resume: Boolean) {
+            seniorPosition = browser.capture()
+            openDetail(item, resume)
+        }
+        browser = ContinuousCatalogView(this, 3, header, { item, reusable ->
+            val card = reusable as? CatalogPosterCard ?: CatalogPosterCard(this, large = true)
+            card.show(item)
+            card.title.textSize = 20f
+            card.badge.textSize = 17f
+            library.progress(item.id)?.let { card.badge.text = "看到第 ${it.episodeIndex + 1} 集" }
+            loadCover(card.image, item.cover)
+            card
+        }, {}, { open(it, true) }, { item, _ -> open(item, false) }, {
+            if (category != null) {
+                val page = seniorPage + 1
+                work({ repository.discover(category, page = page) }, { result ->
+                    if (seniorGrid === browser) {
+                        seniorPage = page
+                        val ids = seniorItems.mapTo(hashSetOf()) { it.id }
+                        val added = result.items.filter { ids.add(it.id) }
+                        seniorItems.addAll(added)
+                        seniorMore = result.hasMore && added.isNotEmpty()
+                        browser.append(added, seniorMore)
+                    }
+                }, { browser.fail(it) })
+            }
+        })
+        seniorGrid = browser
+        body.addView(browser, lp(-1, 0).apply { weight = 1f })
+        browser.useRemoteNavigation()
+        browser.show(seniorItems, seniorMore, seniorPosition)
+        body.addView(text("确定播放  ·  长按查看选集  ·  返回键回到分类", 16f, muted))
+        if (seniorItems.isEmpty() && seniorMore) browser.requestMore(false)
+        if (seniorPosition != null && seniorItems.isNotEmpty()) browser.enter() else header.requestFocus()
+    }
+
     private fun showKidsCatalog(focus: Boolean = false) {
         invalidatePage()
         releaseCatalogViews()
@@ -617,6 +714,18 @@ class MainActivity : Activity() {
     private var video: RemoteVideo? = null
     private var playbackEpisodeId = ""
     private var playingLocal = false
+    @Volatile private var bypassCache: String? = null
+    private var networkReduced = false
+
+    private fun playableCache(id: String) = if (id == bypassCache) null else offline.file(id)
+
+    private fun resetEpisodeRecovery() {
+        bypassCache = null
+        networkReduced = false
+        lastPlaybackFailure = ""
+        lastPlaybackDetail = null
+    }
+
     // 断网续播时详情页不可用，只能从下载元数据还原真实集数。
     private var offlinePlaybackEpisode = 0
     private val offline by lazy { OfflineDownloads.shared(applicationContext, repository.http) }
@@ -1030,6 +1139,9 @@ class MainActivity : Activity() {
     }
 
     private fun releaseCatalogViews() {
+        seniorGrid?.close()
+        seniorGrid = null
+        seniorHeader = null
         kidsGrid?.close()
         kidsGrid = null
         producerDialog?.close()
@@ -1424,6 +1536,7 @@ class MainActivity : Activity() {
         focusType: Boolean = false,
     ) {
         if (library.kidsMode) return showKidsCatalog()
+        if (!handset && library.seniorMode) return showSeniorCatalog()
         if (handset) {
             showPhoneCatalog()
             return
@@ -2855,6 +2968,7 @@ class MainActivity : Activity() {
                             startup.text = "启动页面  ·  ${labels[choice]}"
                         }, selected = library.startupPage)
                     }
+                    if (!handset) toggle("长辈模式 · 大字选剧", library.seniorMode, ::setSeniorMode)
                     toggle("随心看自动播放", library.homeAutoplay) { library.homeAutoplay = it }
                     val clocks = listOf("关闭", "操作时显示", "始终显示")
                     lateinit var clock: TextView
@@ -3429,6 +3543,7 @@ class MainActivity : Activity() {
         recreateView: Boolean = false,
     ) {
         rightKey.cancel()
+        clearSegment()
         val keepOverlayHidden = screen == "player" && !panel && hud.visibility != View.VISIBLE
         val restoreControls = automaticNext && panel && !playError
         val restoreTouchControls = touchControls
@@ -3475,6 +3590,7 @@ class MainActivity : Activity() {
             return
         }
         val requestedId = data.episodes[selectedIndex]
+        if (screen != "player" || requestedId != playbackEpisodeId) resetEpisodeRecovery()
         val requestedQuality = requestedPlaybackQuality(requestedId)
         val maxQuality = qualityRecovery.maximum(requestedId, requestedQuality)
         val prepareKey = "$requestedId:$maxQuality"
@@ -3709,7 +3825,7 @@ class MainActivity : Activity() {
                 if (remaining <= 0) throw java.net.SocketTimeoutException("播放准备超时")
                 RequestScope.withDeadline(System.nanoTime() + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(remaining)) {
                     // 已离线缓存：完全跳过网络取流，断网也能直接播放。
-                    if (offline.file(requestedId) != null) {
+                    if (playableCache(requestedId) != null) {
                         prefetched?.video?.close()
                         null
                     }
@@ -3743,7 +3859,7 @@ class MainActivity : Activity() {
                 if (pending != null) {
                     if (usedPending) playbackHttp = pending.http else closeTransport(pending.http)
                 }
-                val local = if (opened == null) offline.file(requestedId) else null
+                val local = if (opened == null) playableCache(requestedId) else null
                 playingLocal = local != null
                 val remote = opened?.video
                 if (opened != null && remote != null) {
@@ -4066,7 +4182,7 @@ class MainActivity : Activity() {
             .build()
 
     private fun episodeSource(remote: RemoteVideo, id: String) =
-        offline.file(id)?.let { localSource(it, id) }
+        playableCache(id)?.let { localSource(it, id) }
             ?: playbackSourceFactory { VideoDataSource(remote) }
                 .createMediaSource(
                     MediaItem.Builder()
@@ -4088,7 +4204,10 @@ class MainActivity : Activity() {
             )
 
     private val offlineLibrary by lazy {
-        OfflineLibrary(offline, tvTools, io, { foreground && !isDestroyed && !library.kidsMode }) { entry ->
+        OfflineLibrary(offline, tvTools, io, { foreground && !isDestroyed && !library.kidsMode }, { entry ->
+            offline.queue(entry.id, entry.seriesId, entry.title, entry.episode, library.maxQuality,
+                library.videoDecoderMode, library.autoQualityDowngrade)
+        }) { entry ->
             if (offline.file(entry.id) == null) {
                 Toast.makeText(this, "缓存文件已不存在", Toast.LENGTH_SHORT).show()
             } else {
@@ -4117,6 +4236,26 @@ class MainActivity : Activity() {
         playEpisode(0, position, autoplay = autoplay)
     }
 
+    private fun batchDownload(anchor: View) {
+        val data = detail ?: return
+        val labels = data.episodes.indices.map { "第 ${it + 1} 集" }
+        tvTools.chooseMultiple("批量缓存 · ${data.series.title}", labels, anchor, "加入队列") { indices ->
+            val quality = library.maxQuality
+            val mode = library.videoDecoderMode
+            val automatic = library.autoQualityDowngrade
+            val downloads = offline
+            io.execute {
+                val added = indices.count { index ->
+                    downloads.queue(data.episodes[index], data.series.id, data.series.title,
+                        index + 1, quality, mode, automatic)
+                }
+                main.post {
+                    if (foreground) Toast.makeText(this, "已加入 $added 集，跳过 ${indices.size - added} 集", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+
     private fun togglePlaybackOffline() {
         val id = playbackEpisodeId
         if (id.isEmpty()) {
@@ -4128,7 +4267,7 @@ class MainActivity : Activity() {
             return
         }
         when (offline.status(id).state) {
-            OfflineDownloads.State.DOWNLOADING -> offline.cancel(id)
+            OfflineDownloads.State.QUEUED, OfflineDownloads.State.DOWNLOADING -> offline.cancel(id)
             OfflineDownloads.State.DONE -> tvTools.confirm("删除缓存", "删除第 ${playingEpisodeNumber()} 集的本地文件？", currentFocus) {
                 io.execute { offline.remove(id) }
             }
@@ -4159,6 +4298,7 @@ class MainActivity : Activity() {
         if (playingLocal) return "离线缓存  本地播放中"
         if (id.isEmpty()) return "离线缓存  下载本集"
         return when (offline.status(id).state) {
+            OfflineDownloads.State.QUEUED -> "离线缓存  排队中（选择取消）"
             OfflineDownloads.State.DOWNLOADING -> "离线缓存  下载中 ${offline.status(id).percent}%（选择取消）"
             OfflineDownloads.State.DONE -> "离线缓存  已下载（管理）"
             OfflineDownloads.State.FAILED -> "离线缓存  失败，选择重试"
@@ -4251,9 +4391,11 @@ class MainActivity : Activity() {
             automaticEpisodeAt = android.os.SystemClock.uptimeMillis()
         }
         rightKey.cancel()
+        clearSegment()
+        resetEpisodeRecovery()
         episodeIndex = queuedEpisode
         playbackEpisodeId = data.episodes[episodeIndex]
-        playingLocal = offline.file(playbackEpisodeId) != null
+        playingLocal = playableCache(playbackEpisodeId) != null
         group = episodeIndex / 20
         queuedNext = null
         queuedHttp = null
@@ -4358,6 +4500,38 @@ class MainActivity : Activity() {
     }
 
     /** 按需展示的脱敏诊断详情（issue #38）：机型/系统/版本/失败阶段/恢复计数，便于截图定位。 */
+    private fun showDiagnostics(anchor: View?) {
+        val ticket = generation
+        val p = player
+        val counters = p?.videoDecoderCounters?.apply { ensureUpdated() }
+        val snapshot = buildString {
+            appendLine(playbackDiagnostics().trim())
+            appendLine("第 ${playingEpisodeNumber()} 集 · ${formatTime(currentPosition())} · 已缓冲 ${(p?.totalBufferedDuration ?: 0) / 1000} 秒")
+            appendLine("已渲染 ${counters?.renderedOutputBufferCount ?: "—"} 帧 · 丢帧 ${counters?.droppedBufferCount ?: "—"}")
+            val connection = if (networkAvailable()) "网络可用" else "网络不可用"
+            val source = when {
+                playingLocal -> "离线文件"
+                relaySessionId != null -> "伴机转码"
+                else -> "线路 ${library.playbackRoute.label}"
+            }
+            appendLine("$connection · $source · ${library.egressMode.label}")
+            append("清晰度上限 ${library.maxQuality}P · ${decoderMode(playbackEpisodeId).label}")
+        }
+        io.execute {
+            val state = runCatching { NativePlaybackProvider.status() }.getOrNull()
+            val version = when {
+                state == null -> "未知"
+                state.active == 0L -> "内置"
+                else -> state.active.toString()
+            }
+            main.post {
+                if (foreground && screen == "player" && generation == ticket && !tvTools.showing)
+                    tvTools.info("播放诊断", "$snapshot\n自动线路可用规则 $version" +
+                        if (state?.selected != null) "（已固定）" else "", anchor)
+            }
+        }
+    }
+
     private fun playbackDiagnostics(): String =
         try {
             "\n" +
@@ -4365,7 +4539,7 @@ class MainActivity : Activity() {
                     model = Build.MODEL,
                     androidVersion = Build.VERSION.RELEASE,
                     appVersion = BuildConfig.VERSION_NAME,
-                    failure = lastPlaybackFailure,
+                    failure = lastPlaybackFailure.ifBlank { "本集暂无故障" },
                     recoveryAttempts = recovery.attempts,
                     total = recovery.total,
                     detail = lastPlaybackDetail,
@@ -4888,6 +5062,15 @@ class MainActivity : Activity() {
         saveProgress()
         cancelRecovery()
         cancelPrefetch()
+        // Only an online session may leave a damaged cache. Keep the file for explicit cleanup.
+        if (playingLocal && offlinePlaybackEpisode == 0 && problem is PlaybackException &&
+            problem.errorCode in 2000..3999 && playbackEpisodeId.isNotBlank() &&
+            bypassCache != playbackEpisodeId && networkAvailable() && foreground && !sleepStopped) {
+            bypassCache = playbackEpisodeId
+            Toast.makeText(this, "本地缓存读取失败，正在切换在线播放", Toast.LENGTH_SHORT).show()
+            playEpisode(episodeIndex, retryPosition, retryAutoplay, recovering = true, recreateView = true)
+            return
+        }
         // 确定性失败（本集无任何可解码档，bytevc2 锁定集）：重试与降档都只会得到同一结果，
         // 不再进入自动恢复预算，不给降档按钮；手动重试保留（供给可能随服务端转码翻转）。
         val noPlayableQuality =
@@ -4945,6 +5128,15 @@ class MainActivity : Activity() {
         if (video != null && problem is PlaybackException &&
             (problem.errorCode in 2000..2999 || problem.errorCode == PlaybackException.ERROR_CODE_TIMEOUT)
         ) {
+            // Keep the existing retry budget and never override an explicitly fixed quality.
+            if (recovery.attempts > 0 && !networkReduced && library.autoQualityDowngrade &&
+                networkAvailable() && relaySessionId == null && !playingLocal && playbackEpisodeId.isNotEmpty() &&
+                qualityRecovery.reduce(playbackEpisodeId, attemptedQuality, currentTrack, currentTiers) {
+                    playbackSafety.accepts(it) && CodecCapabilities.supports(it, decoderScope(playbackEpisodeId))
+                }) {
+                networkReduced = true
+                lastPlaybackFailure += " · 重试将使用较低清晰度"
+            }
             // An index probe can still succeed on a source that stalled later in the episode.
             detail?.episodes?.getOrNull(episodeIndex)?.let { recentPlaybackSources.forget(it, currentRendition) }
             player?.stop()
@@ -4993,7 +5185,7 @@ class MainActivity : Activity() {
             decoderButton = addButton(actions, "切换解码方式") { showVideoDecoderPicker(decoderButton, true) }
         }
         addButton(actions, "返回选集") { returnToDetail(true) }
-        addButton(actions, "查看错误详情") { tvTools.info("播放诊断", playbackDiagnostics().trim(), currentFocus) }
+        addButton(actions, "查看错误详情") { showDiagnostics(currentFocus) }
         if (retryable && !sleepStopped) {
             recoveryAction = addButton(controls, "停止自动重试") {
                 if (autoRecovery) {
@@ -5529,6 +5721,48 @@ class MainActivity : Activity() {
         )
     }
 
+    private val segment = PlaybackLoop()
+    private val repeatSegment = object : Runnable {
+        override fun run() {
+            val p = player ?: return
+            if (screen != "player" || segment.end == null || !foreground) return
+            if (p.isPlaying && pendingSeek == null && pendingEpisodeTarget == null)
+                segment.target(p.currentPosition)?.let { p.seekTo(it) }
+            main.postDelayed(this, 100)
+        }
+    }
+
+    private fun clearSegment() {
+        main.removeCallbacks(repeatSegment)
+        segment.clear()
+    }
+
+    private fun showSegmentMenu(anchor: TextView) {
+        val from = segment.start
+        val to = segment.end
+        val label = if (from == null) "先设置起点 A" else "A ${formatTime(from)} · B ${to?.let { formatTime(it) } ?: "未设置"}"
+        tvTools.choose("片段循环 · $label", listOf("当前位置设为 A", "当前位置设为 B 并循环", "清除循环"),
+            anchor, { choice ->
+                val p = player ?: return@choose
+                val message = when (choice) {
+                    0 -> {
+                        clearSegment()
+                        segment.markStart(currentPosition())
+                        "已设 A，播放到终点后再设 B"
+                    }
+                    1 -> if (segment.markEnd(currentPosition())) {
+                        main.removeCallbacks(repeatSegment)
+                        p.seekTo(checkNotNull(segment.start))
+                        main.post(repeatSegment)
+                        "正在循环，切集后自动清除"
+                    } else "请先设 A，B 需要比 A 晚至少 1 秒"
+                    else -> { clearSegment(); "已清除片段循环" }
+                }
+                Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+                hidePanel()
+            }, onBack = { showPlaybackSettings(anchor) })
+    }
+
     private fun showSeekSteps(anchor: TextView, inPlayer: Boolean) {
         val current = library.seekSteps
         val back = if (inPlayer) ({ showPlaybackSettings(anchor) }) else null
@@ -5900,11 +6134,7 @@ class MainActivity : Activity() {
                 updatePersistentProgress()
                 showPlaybackSettings(anchor)
             })
-            add("播放信息" to {
-                val format = if (playbackReady) player?.videoFormat else null
-                val decoder = if (playbackReady) playerDiagnostics?.videoDecoder else null
-                tvTools.info("播放信息", playbackVideoInfo(quality, format, decoder) + "\n" + playbackAudioInfo(), anchor)
-            })
+            add("播放信息与诊断" to { showDiagnostics(anchor) })
             add("自动降低清晰度 ${if (library.autoQualityDowngrade) "开启" else "关闭"}" to {
                 setAutoQualityDowngrade(!library.autoQualityDowngrade, true)
             })
@@ -5928,7 +6158,10 @@ class MainActivity : Activity() {
                     showPlaybackSettings(anchor)
                 })
             }
+            add("片段循环 A–B" + (if (segment.end != null) " · 已开启" else "") to { showSegmentMenu(anchor) })
             add(library.seekSteps.label to { showSeekSteps(anchor, true) })
+            if (!library.kidsMode && offlinePlaybackEpisode == 0)
+                add("批量缓存 · 多选剧集" to { batchDownload(anchor) })
             add(offlineMenuLabel() to { togglePlaybackOffline(); if (!tvTools.showing) showPlaybackSettings(anchor) })
             if (handset && phoneFeed == null) add("返回剧集详情" to { returnToDetail(true) })
         }
@@ -6352,6 +6585,7 @@ class MainActivity : Activity() {
     }
 
     private fun releasePlayer(keepPrepared: Boolean = false) {
+        clearSegment()
         rightKey.cancel()
         cancelNextSeason()
         cancelNextSeries()
@@ -6410,7 +6644,7 @@ class MainActivity : Activity() {
         library.flush()
         invalidatePage()
         releasePlayer()
-        if (offlinePlaybackEpisode > 0 || (directPlayback && !forceDetail && !phonePlayback)) showCatalog()
+        if ((!handset && library.seniorMode && !forceDetail) || offlinePlaybackEpisode > 0 || (directPlayback && !forceDetail && !phonePlayback)) showCatalog()
         else {
             directPlayback = false
             phonePlayback = false
@@ -6425,6 +6659,10 @@ class MainActivity : Activity() {
     private fun goBack() {
         if (!library.isLoaded) {
             finish()
+            return
+        }
+        if (screen == "senior") {
+            if (seniorHeader?.hasFocus() == true) confirmExit() else seniorHeader?.requestFocus()
             return
         }
         if (screen == "kids") {
@@ -6527,7 +6765,7 @@ class MainActivity : Activity() {
             playerShortcutKeys.remove(key)
         }
         if (event.action == KeyEvent.ACTION_DOWN) gradualPreloader?.yieldToUser()
-        if (screen == "catalog" && event.keyCode == KeyEvent.KEYCODE_BACK) {
+        if ((screen == "catalog" || screen == "senior") && event.keyCode == KeyEvent.KEYCODE_BACK) {
             if (event.action == KeyEvent.ACTION_UP && !event.isCanceled) goBack()
             return true
         }
@@ -6727,6 +6965,7 @@ class MainActivity : Activity() {
     }
 
     override fun onPause() {
+        clearSegment()
         rightKey.cancel()
         cancelEpisodeSwitch()
         playerShortcutKeys.clear()

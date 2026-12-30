@@ -380,7 +380,7 @@ internal class ContinuousCatalogView(
     }
 }
 
-internal class CatalogPosterCard(context: Context) : LinearLayout(context) {
+internal class CatalogPosterCard(context: Context, private val large: Boolean = false) : LinearLayout(context) {
     val image =
         ImageView(context).apply {
             scaleType = ImageView.ScaleType.CENTER_CROP
@@ -433,7 +433,8 @@ internal class CatalogPosterCard(context: Context) : LinearLayout(context) {
         val cardWidth = MeasureSpec.getSize(widthMeasureSpec)
         if (cardWidth > 0 && MeasureSpec.getMode(widthMeasureSpec) != MeasureSpec.UNSPECIFIED) {
             val innerWidth = (cardWidth - paddingLeft - paddingRight).coerceAtLeast(1)
-            val targetHeight = (innerWidth / TvStyle.POSTER_ASPECT).roundToInt()
+            val height = (innerWidth / TvStyle.POSTER_ASPECT).roundToInt()
+            val targetHeight = if (large) minOf(height, (resources.displayMetrics.heightPixels * .48f).roundToInt()) else height
             if (poster.layoutParams.height != targetHeight) {
                 poster.layoutParams.height = targetHeight
             }

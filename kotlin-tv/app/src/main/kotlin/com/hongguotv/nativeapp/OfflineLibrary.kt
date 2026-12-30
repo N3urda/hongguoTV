@@ -12,6 +12,7 @@ internal class OfflineLibrary(
     private val tools: TvTools,
     private val io: Executor,
     private val active: () -> Boolean,
+    private val resume: (OfflineDownloads.Entry) -> Unit,
     private val play: (OfflineDownloads.Entry) -> Unit,
 ) {
     fun show(anchor: View) {
@@ -27,6 +28,8 @@ internal class OfflineLibrary(
                 val labels = entries.map { entry ->
                     val status = when {
                         entry.playable -> "已完成"
+                        entry.queued -> "排队中"
+                        entry.failure != null -> entry.failure
                         entry.downloading -> "下载中 ${entry.percent}%"
                         entry.complete -> "缺少剧集信息"
                         else -> "未完成"
@@ -44,6 +47,8 @@ internal class OfflineLibrary(
         val options = buildList {
             if (entry.playable) add("播放本集")
             if (entry.downloading) add("暂停下载并保留进度")
+            if (!entry.complete && !entry.downloading && entry.seriesId.isNotBlank() && entry.episode > 0)
+                add("继续下载")
             add("删除缓存")
         }
         tools.choose(entry.label, options, anchor, { index ->
@@ -60,7 +65,8 @@ internal class OfflineLibrary(
                     downloads.cancel(entry.id)
                     show(anchor)
                 }
-                else -> play(entry)
+                entry.playable -> play(entry)
+                else -> { resume(entry); show(anchor) }
             }
         }, onBack = { show(anchor) })
     }

@@ -132,6 +132,13 @@ class Library(context: Context) {
             put("rightBoost", value.boost)
         }
 
+    internal var seniorMode: Boolean
+        get() = viewing.seniorMode
+        set(value) {
+            viewing = viewing.copy(seniorMode = value)
+            put("seniorMode", value)
+        }
+
     internal var kidsMode: Boolean
         get() = viewing.kidsMode
         set(value) {

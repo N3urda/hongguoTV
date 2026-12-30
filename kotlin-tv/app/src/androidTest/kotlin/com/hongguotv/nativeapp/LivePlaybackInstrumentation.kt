@@ -330,7 +330,7 @@ class LivePlaybackInstrumentation : Instrumentation() {
                 finish(Activity.RESULT_OK, result)
                 return
             }
-            check(suite in setOf("live", "rust", "catalog", "season")) { "Unknown instrumentation suite" }
+            check(suite in setOf("live", "rust", "catalog", "season", "offline")) { "Unknown instrumentation suite" }
             verifyRustCore()
             fun assertProviderActive() {
                 if (providerRevision <= 0) return
@@ -418,6 +418,65 @@ class LivePlaybackInstrumentation : Instrumentation() {
                     play.invoke(current, index, 0L, true, false, false, false, false)
                 }
                 awaitFrame(detail, index)
+            }
+            if (suite == "offline") {
+                val sample = repo.detail("7663491547907755033")
+                val ids = sample.episodes.take(2)
+                val dir = File(targetContext.filesDir, "offline")
+                check(ids.size == 2 && dir.listFiles().orEmpty().none { it.nameWithoutExtension in ids }) {
+                    "Run on a clean test device with no existing sample downloads"
+                }
+                val downloads = OfflineDownloads.shared(targetContext, repo.http)
+                fun queue(i: Int) = check(downloads.queue(ids[i], sample.series.id, sample.series.title,
+                    i + 1, 480, VideoDecoderMode.AUTOMATIC, true))
+                fun awaitFile(i: Int): File {
+                    val deadline = SystemClock.elapsedRealtime() + 90000
+                    while (SystemClock.elapsedRealtime() < deadline) {
+                        val status = downloads.status(ids[i])
+                        check(status.state != OfflineDownloads.State.FAILED) { "Download failed: ${status.message}" }
+                        downloads.file(ids[i])?.let { return it }
+                        Thread.sleep(100)
+                    }
+                    error("Download timed out")
+                }
+                try {
+                    queue(0)
+                    queue(1)
+                    val first = awaitFile(0)
+                    val second = awaitFile(1)
+                    val size = second.length()
+                    val partial = File(dir, "${ids[1]}.part")
+                    check(size > 8192 && first.isFile)
+                    check(second.renameTo(partial))
+                    java.io.RandomAccessFile(partial, "rw").use { it.setLength(size / 2) }
+                    File(dir, "${ids[1]}.size").writeText(size.toString())
+                    // Simulate an interrupted process and verify cancellation retains the partial.
+                    queue(1)
+                    downloads.cancel(ids[1])
+                    check(downloads.status(ids[1]).state == OfflineDownloads.State.IDLE)
+                    queue(1)
+                    check(awaitFile(1).length() == size && !partial.exists())
+                    start(sample, 0)
+                    runOnMainSync {
+                        check(field("playingLocal").getBoolean(current))
+                        val segment = field("segment").get(current) as PlaybackLoop
+                        segment.markStart(1000)
+                        check(segment.markEnd(4000))
+                        (field("repeatSegment").get(current) as Runnable).run()
+                    }
+                    Thread.sleep(500)
+                    runOnMainSync { check(player()!!.currentPosition in 900L..3500L) }
+                    java.io.RandomAccessFile(awaitFile(1), "rw").use { it.setLength(16) }
+                    start(sample, 1)
+                    runOnMainSync { check(!field("playingLocal").getBoolean(current)) }
+                    check(downloads.file(ids[1])?.length() == 16L)
+                    result.putString("stream", "PASS: serial downloads, cancellation, local playback, AB loop and damaged-cache recovery\n")
+                } finally {
+                    runOnMainSync { current.finish() }
+                    ids.forEach(downloads::remove)
+                }
+                finish(Activity.RESULT_OK, result)
+                return
             }
             if (suite == "season") {
                 val previous = repo.detail("7691938290202577944")

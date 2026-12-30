@@ -5,6 +5,27 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ViewingPreferencesTest {
+    @Test fun seniorModeIsOptInAndIndependentOfKidsMode() {
+        assertFalse(ViewingPreferences.decode(emptyMap<String, Any>()).seniorMode)
+        assertFalse(ViewingPreferences.decode(mapOf("seniorMode" to "true")).seniorMode)
+        assertTrue(ViewingPreferences.decode(mapOf("seniorMode" to true)).seniorMode)
+    }
+
+    @Test fun segmentMustHaveOrderedPointsAndCanBeCleared() {
+        val segment = PlaybackLoop()
+        assertFalse(segment.markEnd(5000))
+        segment.markStart(4000)
+        assertFalse(segment.markEnd(4500))
+        assertTrue(segment.markEnd(7000))
+        assertNull(segment.target(6999))
+        assertEquals(4000L, segment.target(7000))
+        segment.markStart(1000)
+        assertNull(segment.target(9000))
+        assertTrue(segment.markEnd(3000))
+        segment.clear()
+        assertNull(segment.target(4000))
+    }
+
     @Test fun seekStepsRestoreIndependentlyAndAccelerateAfterFourRepeats() {
         fun decode(tap: Any, hold: Any) =
             ViewingPreferences.decode(mapOf("seekTap" to tap, "seekHold" to hold)).seekSteps

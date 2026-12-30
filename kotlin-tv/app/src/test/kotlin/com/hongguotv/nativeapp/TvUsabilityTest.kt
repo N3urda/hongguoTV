@@ -350,7 +350,8 @@ class TvUsabilityTest {
                 if (view is ViewGroup) for (i in 0 until view.childCount) findSwitches(view.getChildAt(i))
             }
             findSwitches(root)
-            val preview = switches.single()
+            assertTrue(switches.any { (it.parent as View).contentDescription.toString().startsWith("长辈模式") })
+            val preview = switches.single { (it.parent as View).contentDescription.toString().startsWith("随心看自动播放") }
             val previous = library.homeAutoplay
             (preview.parent as View).performClick()
             assertEquals(!previous, library.homeAutoplay)

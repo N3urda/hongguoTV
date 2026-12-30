@@ -40,6 +40,7 @@ internal data class ViewingPreferences(
     val kidsMode: Boolean = false,
     val seekSteps: SeekSteps = SeekSteps(),
     val egressMode: EgressMode = EgressMode.AUTO,
+    val seniorMode: Boolean = false,
 ) {
     fun initialTab(): Int = startupPage
     companion object {
@@ -66,6 +67,7 @@ internal data class ViewingPreferences(
                 values["kidsMode"] as? Boolean ?: false,
                 SeekSteps.decode(values),
                 egress,
+                values["seniorMode"] == true,
             )
         }
     }

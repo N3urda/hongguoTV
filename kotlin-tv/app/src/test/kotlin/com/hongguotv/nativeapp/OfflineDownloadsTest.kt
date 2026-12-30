@@ -17,6 +17,36 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [26])
 class OfflineDownloadsTest {
+    @Test fun queuedJobsResolveSeriallyAndCancelledWorkNeverOpens() {
+        val cache = downloads
+        val started = java.util.concurrent.CountDownLatch(1)
+        val unblock = java.util.concurrent.CountDownLatch(1)
+        val finished = java.util.concurrent.CountDownLatch(1)
+        val calls = java.util.concurrent.atomic.AtomicInteger()
+        val meta = mapOf("seriesId" to "show", "title" to "测试", "episode" to "2")
+        try {
+            assertEquals(true, cache.enqueue("a", meta) {
+                started.countDown()
+                unblock.await(5, java.util.concurrent.TimeUnit.SECONDS)
+                null
+            })
+            assertEquals(true, started.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            assertEquals(true, cache.enqueue("b", meta) { calls.incrementAndGet(); null })
+            assertEquals(false, cache.enqueue("b", meta) { null })
+            assertEquals(false, cache.enqueue("../x", meta) { null })
+            assertEquals(true, cache.entries().single { it.id == "b" }.queued)
+            cache.cancel("b")
+            assertEquals(OfflineDownloads.State.IDLE, cache.status("b").state)
+            cache.enqueue("c", meta) { finished.countDown(); null }
+            unblock.countDown()
+            assertEquals(true, finished.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            assertEquals(0, calls.get())
+            assertEquals(OfflineDownloads.State.FAILED, cache.status("a").state)
+        } finally {
+            unblock.countDown()
+        }
+    }
+
     @Test fun libraryKeepsPartialAndDamagedEntriesManageableAndPrefersWatchedEpisode() {
         val cache = downloads
         for (n in 1..2) {

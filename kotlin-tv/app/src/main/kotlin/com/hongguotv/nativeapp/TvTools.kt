@@ -106,7 +106,10 @@ class TvTools(private val activity: Activity, private val touch: Boolean = false
         next.getButton(AlertDialog.BUTTON_NEGATIVE).requestFocus()
     }
 
-    fun chooseForDeletion(title: String, labels: List<String>, anchor: View?, onChoice: (List<Int>) -> Unit) {
+    fun chooseForDeletion(title: String, labels: List<String>, anchor: View?, onChoice: (List<Int>) -> Unit) =
+        chooseMultiple(title, labels, anchor, "删除所选", onChoice)
+
+    fun chooseMultiple(title: String, labels: List<String>, anchor: View?, action: String, onChoice: (List<Int>) -> Unit) {
         if (labels.isEmpty()) return
         val checked = BooleanArray(labels.size)
         lateinit var next: AlertDialog
@@ -122,7 +125,7 @@ class TvTools(private val activity: Activity, private val touch: Boolean = false
             }
             .setNegativeButton("取消", null)
             .setNeutralButton("全选", null)
-            .setPositiveButton("删除所选", null)
+            .setPositiveButton(action, null)
             .create()
         open(next, anchor)
         next.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
