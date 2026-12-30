@@ -85,7 +85,9 @@ internal class OfflineDownloads(private val context: Context, private val http: 
     @Synchronized
     fun cancel(id: String) {
         if (!validId.matches(id)) return
-        active.remove(id)?.close()
+        val running = active.remove(id) ?: return
+        if (states[id]?.state == State.DONE) return
+        running.close()
         states[id] = Status(State.IDLE, part(id).length(), 0, "已取消")
     }
 
@@ -100,20 +102,45 @@ internal class OfflineDownloads(private val context: Context, private val http: 
         states[id] = Status(State.IDLE, 0, 0)
     }
 
-    /** 该系列已缓存的一集；断网打不开详情页时用它直接播放。 */
-    fun cachedEpisode(seriesId: String): String? =
-        directory.listFiles { file -> file.isFile && file.name.endsWith(".json") }
-            ?.mapNotNull { file ->
-                val id = file.name.removeSuffix(".json")
-                val owner = runCatching { JSONObject(file.readText()).optString("seriesId") }.getOrNull()
-                if (owner == seriesId && file(id) != null) file.lastModified() to id else null
-            }
-            ?.maxByOrNull { it.first }
-            ?.second
+    data class Entry(
+        val id: String, val seriesId: String, val title: String, val episode: Int,
+        val complete: Boolean, val bytes: Long, val updated: Long,
+        val downloading: Boolean, val percent: Int,
+    ) {
+        val playable get() = complete && seriesId.isNotBlank() && episode > 0
+        val label get() = title.ifBlank { id } + if (episode > 0) " · 第 $episode 集" else ""
+    }
 
-    /** 下载时记录的集数；没有元数据时返回 0。 */
+    fun entries(): List<Entry> {
+        val ids = directory.listFiles().orEmpty().asSequence()
+            .filter { it.extension in setOf("mp4", "part", "json") }
+            .map { it.nameWithoutExtension }.plus(active.keys.asSequence())
+            .filter { validId.matches(it) }.distinct()
+        return ids.mapNotNull { id ->
+            val metadata = File(directory, "$id.json")
+            val info = runCatching { JSONObject(metadata.readText()) }.getOrNull()
+            val media = file(id)
+            val partial = part(id)
+            val status = status(id)
+            val running = status.state == State.DOWNLOADING
+            if (media == null && !partial.isFile && !running && !metadata.isFile) return@mapNotNull null
+            Entry(id, info?.optString("seriesId").orEmpty().takeIf { validId.matches(it) }.orEmpty(),
+                info?.optString("title").orEmpty(), info?.optInt("episode") ?: 0,
+                media != null, (media?.length() ?: 0L) + partial.length(),
+                maxOf(metadata.lastModified(), media?.lastModified() ?: 0L, partial.lastModified()),
+                running, status.percent)
+        }.sortedWith(compareByDescending<Entry> { it.updated }.thenBy { it.id }).toList()
+    }
+
+    fun cachedEpisode(seriesId: String, preferred: String? = null): String? {
+        val matches = entries().filter { it.complete && it.seriesId == seriesId }
+        return (matches.find { it.id == preferred } ?: matches.firstOrNull())?.id
+    }
+
     fun episodeNumber(id: String): Int =
-        runCatching { JSONObject(File(directory, "$id.json").readText()).optInt("episode") }.getOrDefault(0)
+        if (!validId.matches(id)) 0 else runCatching {
+            JSONObject(File(directory, "$id.json").readText()).optInt("episode")
+        }.getOrDefault(0)
 
     private fun writeMeta(id: String, meta: Map<String, String>) {
         File(directory, "$id.json").writeText(JSONObject(meta as Map<*, *>).toString())

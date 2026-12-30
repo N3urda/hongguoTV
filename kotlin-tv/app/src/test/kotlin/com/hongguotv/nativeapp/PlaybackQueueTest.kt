@@ -197,6 +197,21 @@ class PlaybackQueueTest {
     }
 
     @Test
+    fun mediaSeekKeysApplyCustomStepsAndClampPendingPosition() = fixture { activity, fake, library, _ ->
+        library.seekSteps = SeekSteps(3, 15)
+        fake.position = 10_000L
+        (get(activity, "hud") as View).visibility = View.GONE
+        fun key(code: Int, repeat: Int): Any? {
+            assertTrue(activity.dispatchKeyEvent(KeyEvent(1L, 2L, KeyEvent.ACTION_DOWN, code, repeat)))
+            return get(activity, "pendingSeek")
+        }
+        assertEquals(13_000L, key(KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, 0))
+        assertEquals(28_000L, key(KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, 5))
+        assertEquals(13_000L, key(KeyEvent.KEYCODE_MEDIA_REWIND, 5))
+        assertEquals(0L, key(KeyEvent.KEYCODE_MEDIA_REWIND, 6))
+    }
+
+    @Test
     fun relatedSeriesLookupWaitsForVideoAndDoesNotReplaceForegroundWork() = fixture { activity, fake, library, _ ->
         val requests = AtomicInteger()
         val job = FutureTask { Unit }

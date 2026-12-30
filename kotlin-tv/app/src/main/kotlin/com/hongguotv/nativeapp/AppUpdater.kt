@@ -150,6 +150,22 @@ class AppUpdater(
         Thread({ repository.close() }, "hongguotv-update-cleanup").start()
     }
 
+    private var ruleView: TextView? = null
+
+    private fun refreshRuleVersion() {
+        val view = ruleView ?: return
+        worker.execute {
+            val revision = runCatching { NativePlaybackProvider.revision() }.getOrNull()
+            main.post {
+                if (view === ruleView) view.text = when {
+                    revision == null -> "取流规则版本读取失败"
+                    revision <= 0 -> "取流规则  ·  内置版本"
+                    else -> "取流规则  ·  $revision（自动线路）"
+                }
+            }
+        }
+    }
+
     private fun updateStatus(text: String) {
         status = text
         statusView?.text = text
@@ -190,6 +206,13 @@ class AppUpdater(
                 setTextColor(TvStyle.text)
             }
         body.addView(statusView)
+        ruleView = TextView(activity).apply {
+            text = "正在读取取流规则…"
+            textSize = 15f
+            setTextColor(TvStyle.muted)
+        }
+        body.addView(ruleView)
+        refreshRuleVersion()
         body.addView(
             CheckBox(activity).apply {
                 text = "自动检查并下载更新"
@@ -230,6 +253,7 @@ class AppUpdater(
             if (dialog === next) {
                 dialog = null
                 statusView = null
+                ruleView = null
             }
             if (from?.isAttachedToWindow == true) from.requestFocus()
         }
@@ -287,7 +311,7 @@ class AppUpdater(
         preferences.edit().putLong("last_provider_attempt", System.currentTimeMillis()).apply()
         return repository.installProvider(feed) { packageBytes ->
             if (Thread.currentThread().isInterrupted) throw IOException("规则更新已取消")
-            NativePlaybackProvider.stage(packageBytes)
+            NativePlaybackProvider.stage(packageBytes).also { main.post { refreshRuleVersion() } }
         }
     }
 

@@ -17,6 +17,29 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [26])
 class OfflineDownloadsTest {
+    @Test fun libraryKeepsPartialAndDamagedEntriesManageableAndPrefersWatchedEpisode() {
+        val cache = downloads
+        for (n in 1..2) {
+            cached("v$n")
+            File(directory, "v$n.json").writeText("""{"seriesId":"s","episode":"$n","title":"示例"}""")
+        }
+        cached("v3")
+        File(directory, "v3.json").writeText("{")
+        File(directory, "v4.part").writeBytes(ByteArray(123))
+        val items = cache.entries().associateBy { it.id }
+        assertEquals("示例 · 第 2 集", items.getValue("v2").label)
+        assertEquals(true, items.getValue("v2").playable)
+        assertEquals(false, items.getValue("v3").playable)
+        assertEquals(false, items.getValue("v4").playable)
+        assertEquals(123L, items.getValue("v4").bytes)
+        assertEquals("v2", cache.cachedEpisode("s", "v2"))
+        assertEquals("v1", cache.cachedEpisode("s", "v1"))
+        cache.remove("v1")
+        cache.remove("v4")
+        assertEquals("v2", cache.cachedEpisode("s", "v1"))
+        assertEquals(false, cache.entries().any { it.id in listOf("v1", "v4") })
+    }
+
     private val context get() = RuntimeEnvironment.getApplication()
     private val directory get() = File(context.filesDir, "offline")
     private val downloads get() = OfflineDownloads(context, OkHttpClient())

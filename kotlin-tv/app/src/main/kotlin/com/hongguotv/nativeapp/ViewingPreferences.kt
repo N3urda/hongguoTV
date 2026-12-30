@@ -10,6 +10,19 @@ internal enum class VideoDecoderMode(val label: String) {
     SOFTWARE_ONLY("强制软件解码"),
 }
 
+internal data class SeekSteps(val tap: Int = 10, val hold: Int = 30) {
+    fun millis(repeat: Int): Long = (if (repeat > 4) hold else tap) * 1000L
+    val label get() = "快进快退  ·  单按 ${tap} 秒 / 长按 ${hold} 秒"
+
+    companion object {
+        val options = listOf(3, 5, 10, 15, 20, 30, 60)
+        fun decode(values: Map<String, *>) = SeekSteps(
+            (values["seekTap"] as? Int)?.takeIf { it in options } ?: 10,
+            (values["seekHold"] as? Int)?.takeIf { it in options } ?: 30,
+        )
+    }
+}
+
 /** Local viewing preferences; unknown persisted values fall back to safe defaults. */
 internal data class ViewingPreferences(
     val startupPage: Int = 0,
@@ -23,6 +36,7 @@ internal data class ViewingPreferences(
     val seriesAutoplay: Boolean = false,
     val showNetworkSpeed: Boolean = false,
     val kidsMode: Boolean = false,
+    val seekSteps: SeekSteps = SeekSteps(),
     val egressMode: EgressMode = EgressMode.AUTO,
 ) {
     fun initialTab(): Int = startupPage
@@ -48,6 +62,7 @@ internal data class ViewingPreferences(
                 values["seriesAutoplay"] as? Boolean ?: false,
                 values["showNetworkSpeed"] as? Boolean ?: false,
                 values["kidsMode"] as? Boolean ?: false,
+                SeekSteps.decode(values),
                 egress,
             )
         }

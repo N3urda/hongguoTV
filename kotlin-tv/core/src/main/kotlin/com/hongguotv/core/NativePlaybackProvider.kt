@@ -23,6 +23,9 @@ object NativePlaybackProvider {
 
     fun registrationEpoch(): Long = directory?.let { RustPlaybackCore.providerRegistrationEpoch(it) } ?: 1
 
+    /** Reads verified local state. Call off the UI thread. */
+    fun revision(): Long = directory?.let { RustPlaybackCore.providerRevision(it) } ?: 0L
+
     fun feed(): String? = if (directory != null) RustPlaybackCore.providerFeed() else null
 
     /** Positive is a staged revision, zero is a replay, negative is a rejected package. */

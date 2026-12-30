@@ -123,6 +123,14 @@ class Library(context: Context) {
             viewing = viewing.copy(clockMode = value.coerceIn(0, 2))
             put("clockMode", viewing.clockMode)
         }
+    internal var seekSteps: SeekSteps
+        get() = viewing.seekSteps
+        set(value) {
+            viewing = viewing.copy(seekSteps = value)
+            put("seekTap", value.tap)
+            put("seekHold", value.hold)
+        }
+
     internal var kidsMode: Boolean
         get() = viewing.kidsMode
         set(value) {

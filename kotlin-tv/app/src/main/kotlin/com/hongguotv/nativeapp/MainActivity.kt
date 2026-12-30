@@ -206,7 +206,7 @@ class MainActivity : Activity() {
         val active = screen == "player" && detail != null
         if (action == "status") return JSONObject()
             .put("active", active).put("title", if (active) detail?.series?.title.orEmpty() else "")
-            .put("episode", if (active) episodeIndex + 1 else 0)
+            .put("episode", if (active) playingEpisodeNumber() else 0)
             .put("episodes", if (active) detail?.episodes?.size ?: 0 else 0)
             .put("position", if (active) currentPosition() else 0)
             .put("duration", if (active) player?.duration?.coerceAtLeast(0) ?: 0 else 0)
@@ -598,6 +598,7 @@ class MainActivity : Activity() {
     private val searchActions = mutableListOf<View>()
     private var historyManage: View? = null
     private var detail: Detail? = null
+        set(value) { field = value; offlinePlaybackEpisode = 0 }
     private var episodeIndex = 0
     private var group = 0
     private var synopsisExpanded = false
@@ -2811,17 +2812,10 @@ class MainActivity : Activity() {
                     lateinit var egress: TextView
                     egress = setting("网络出口  ·  ${library.egressMode.label}") { showEgressPicker(egress) }
                     content.addView(text("家中网络分发 IPv6 地址但无法连通时，选「仅 IPv4」可避免详情、找剧等页面请求超时；网络正常时保持「自动」。", 14f, muted))
+                    lateinit var steps: TextView
+                    steps = setting(library.seekSteps.label) { showSeekSteps(steps, false) }
                     lateinit var offlineButton: TextView
-                    offlineButton = setting(offlineLabel()) { toggleOffline(offlineButton) }
-                    val offlineTick = object : Runnable {
-                        override fun run() {
-                            if (offlineButton.isAttachedToWindow) {
-                                offlineButton.text = offlineLabel()
-                                main.postDelayed(this, 700)
-                            }
-                        }
-                    }
-                    main.post(offlineTick)
+                    offlineButton = setting("离线缓存  ·  播放与管理") { offlineLibrary.show(offlineButton) }
                     toggle("常驻播放进度", library.alwaysShowProgress) { library.alwaysShowProgress = it }
                     toggle("显示网速", library.showNetworkSpeed) { library.showNetworkSpeed = it }
                     toggle("儿童模式", library.kidsMode, ::setKidsMode)
@@ -3047,7 +3041,6 @@ class MainActivity : Activity() {
         phonePlayback = fromPhone
         directPlayback = resume && !fromHome
         detail = null
-        offlinePlaybackEpisode = 0
         synopsisExpanded = false
         val body = if (handset) {
             setViewingSystemBars(immersive = false)
@@ -3104,21 +3097,20 @@ class MainActivity : Activity() {
             },
             { problem ->
                 // 断网打不开详情时，用已缓存的这一集直接续播，不再卡在错误页。
-                val cachedId = if (resume) offline.cachedEpisode(series.id) else null
-                if (cachedId != null) {
-                    detail = Detail(series, listOf(cachedId))
-                    episodeIndex = 0
-                    offlinePlaybackEpisode = offline.episodeNumber(cachedId)
-                    val progress = library.progress(series.id)
-                    playEpisode(
-                        0,
-                        if (progress?.episodeId == cachedId) progress.position else 0,
-                        autoplay = detailAutoplay,
-                    )
-                } else error(body, problem) {
+                fun unavailable() = error(body, problem) {
                     if (cloudProgress != null && accountScope != cloudAccount.historyScope)
                         showCatalog()
                     else openDetail(series, resume, detailAutoplay, cloudProgress, fromRelated, fromHome, fromPhone)
+                }
+                if (!resume) unavailable()
+                else {
+                    val preferred = library.progress(series.id)?.episodeId
+                    work({
+                        offline.cachedEpisode(series.id, preferred)?.let { it to offline.episodeNumber(it) }
+                    }, { cached ->
+                        if (cached == null) unavailable()
+                        else playCachedEpisode(series, cached.first, cached.second, detailAutoplay)
+                    }, { unavailable() })
                 }
             },
         )
@@ -4092,32 +4084,51 @@ class MainActivity : Activity() {
                     .build()
             )
 
-    private fun offlineLabel(): String {
-        val id = playbackEpisodeId
-        if (id.isEmpty()) return "离线缓存  ·  播放时可下载"
-        return when (offline.status(id).state) {
-            OfflineDownloads.State.DOWNLOADING -> "离线缓存  ·  下载中 ${offline.status(id).percent}%"
-            OfflineDownloads.State.DONE -> "离线缓存  ·  已下载（点击删除）"
-            OfflineDownloads.State.FAILED -> "离线缓存  ·  失败，点击重试"
-            else -> "离线缓存  ·  下载本集"
+    private val offlineLibrary by lazy {
+        OfflineLibrary(offline, tvTools, io, { foreground && !isDestroyed && !library.kidsMode }) { entry ->
+            if (offline.file(entry.id) == null) {
+                Toast.makeText(this, "缓存文件已不存在", Toast.LENGTH_SHORT).show()
+            } else {
+                invalidatePage()
+                releaseCatalogViews()
+                detailTrail.clear()
+                phoneFeed = null
+                homePlayback = false
+                phonePlayback = false
+                pendingDetail = null
+                detailCloudProgress = null
+                val saved = library.progress(entry.seriesId)
+                val series = saved?.series ?: Series(entry.seriesId, entry.title.ifBlank { entry.seriesId })
+                playCachedEpisode(series, entry.id, entry.episode, true)
+            }
         }
     }
 
-    private fun toggleOffline(anchor: TextView) {
-        togglePlaybackOffline()
-        anchor.text = offlineLabel()
+    private fun playCachedEpisode(series: Series, id: String, number: Int, autoplay: Boolean) {
+        detail = Detail(series, listOf(id))
+        episodeIndex = 0
+        offlinePlaybackEpisode = number.coerceAtLeast(1)
+        directPlayback = true
+        val saved = library.progress(series.id)
+        val position = saved?.takeIf { it.episodeId == id && !it.completed }?.position ?: 0L
+        playEpisode(0, position, autoplay = autoplay)
     }
 
-    /** 播放中可直接下载/取消/删除本集；设置页只在有播放会话时才能真正开始下载。 */
     private fun togglePlaybackOffline() {
         val id = playbackEpisodeId
         if (id.isEmpty()) {
             Toast.makeText(this, "请先播放一集", Toast.LENGTH_SHORT).show()
             return
         }
+        if (playingLocal) {
+            Toast.makeText(this, "正在播放本地文件，请退出播放后在设置中管理缓存", Toast.LENGTH_SHORT).show()
+            return
+        }
         when (offline.status(id).state) {
             OfflineDownloads.State.DOWNLOADING -> offline.cancel(id)
-            OfflineDownloads.State.DONE -> offline.remove(id)
+            OfflineDownloads.State.DONE -> tvTools.confirm("删除缓存", "删除第 ${playingEpisodeNumber()} 集的本地文件？", currentFocus) {
+                io.execute { offline.remove(id) }
+            }
             else -> {
                 val remote = video
                 if (remote == null) Toast.makeText(this, "请先播放本集再下载", Toast.LENGTH_SHORT).show()
@@ -4131,7 +4142,7 @@ class MainActivity : Activity() {
                                 put("seriesId", it.series.id)
                                 put("title", it.series.title)
                             }
-                            put("episode", (episodeIndex + 1).toString())
+                            put("episode", playingEpisodeNumber().toString())
                         },
                     )
                     Toast.makeText(this, "已开始下载本集，可继续观看", Toast.LENGTH_SHORT).show()
@@ -4142,10 +4153,11 @@ class MainActivity : Activity() {
 
     private fun offlineMenuLabel(): String {
         val id = playbackEpisodeId
+        if (playingLocal) return "离线缓存  本地播放中"
         if (id.isEmpty()) return "离线缓存  下载本集"
         return when (offline.status(id).state) {
             OfflineDownloads.State.DOWNLOADING -> "离线缓存  下载中 ${offline.status(id).percent}%（选择取消）"
-            OfflineDownloads.State.DONE -> "离线缓存  已下载（选择删除）"
+            OfflineDownloads.State.DONE -> "离线缓存  已下载（管理）"
             OfflineDownloads.State.FAILED -> "离线缓存  失败，选择重试"
             else -> "离线缓存  下载本集"
         }
@@ -5509,12 +5521,36 @@ class MainActivity : Activity() {
         )
     }
 
+    private fun showSeekSteps(anchor: TextView, inPlayer: Boolean) {
+        val current = library.seekSteps
+        val back = if (inPlayer) ({ showPlaybackSettings(anchor) }) else null
+        tvTools.choose("遥控器快进快退", listOf(
+            "单按  ·  ${current.tap} 秒", "长按加速  ·  ${current.hold} 秒", "恢复默认  ·  10 秒 / 30 秒",
+        ), anchor, { mode ->
+            fun applySteps(steps: SeekSteps) {
+                library.seekSteps = steps
+                if (!inPlayer) anchor.text = steps.label
+                showSeekSteps(anchor, inPlayer)
+            }
+            if (mode == 2) applySteps(SeekSteps())
+            else {
+                val tap = mode == 0
+                val options = SeekSteps.options
+                tvTools.choose(if (tap) "单按步长" else "长按步长（连续重复 5 次后）",
+                    options.map { "$it 秒" }, anchor, { index ->
+                        applySteps(if (tap) current.copy(tap = options[index]) else current.copy(hold = options[index]))
+                    }, selected = options.indexOf(if (tap) current.tap else current.hold),
+                    onBack = { showSeekSteps(anchor, inPlayer) })
+            }
+        }, onBack = back)
+    }
+
     private fun seek(direction: Int, repeat: Int) {
         val p = player ?: return
         if (!playbackReady) return
         val duration = p.duration
         if (duration <= 0) return
-        val step = if (repeat > 4) 30000 else 10000
+        val step = library.seekSteps.millis(repeat)
         val target =
             ((pendingSeek ?: p.currentPosition) + direction * step).coerceIn(
                 0,
@@ -5800,7 +5836,8 @@ class MainActivity : Activity() {
                 updatePlaybackNetworkSpeed(android.os.SystemClock.elapsedRealtime())
                 showPlaybackSettings(anchor)
             })
-            add(offlineMenuLabel() to { togglePlaybackOffline(); showPlaybackSettings(anchor) })
+            add(library.seekSteps.label to { showSeekSteps(anchor, true) })
+            add(offlineMenuLabel() to { togglePlaybackOffline(); if (!tvTools.showing) showPlaybackSettings(anchor) })
             if (handset && phoneFeed == null) add("返回剧集详情" to { returnToDetail(true) })
         }
         tvTools.choose("更多设置", choices.map { it.first }, anchor, { choice ->
@@ -6020,13 +6057,15 @@ class MainActivity : Activity() {
             WatchProgress(
                 data.series,
                 data.episodes[episodeIndex],
-                episodeIndex,
+                playingEpisodeNumber() - 1,
                 p.currentPosition.coerceAtLeast(0),
                 p.duration.coerceAtLeast(0),
                 completed || p.playbackState == Player.STATE_ENDED,
                 System.currentTimeMillis(),
             )
         library.save(progress)
+        // A local one-item directory cannot supply the actual episode count to cloud history.
+        if (offlinePlaybackEpisode > 0) return
         cloudAccount.upload(
             CloudProgress(
                 progress.series,
@@ -6063,7 +6102,7 @@ class MainActivity : Activity() {
 
     private fun offerNextSeason(current: Detail) {
         if (handset && phoneFeed != null) return
-        if (library.kidsMode || !library.seasonAutoplay || !library.autoNext || seasonSuppressed || seasonPending || !foreground) return
+        if (offlinePlaybackEpisode > 0 || library.kidsMode || !library.seasonAutoplay || !library.autoNext || seasonSuppressed || seasonPending || !foreground) return
         seasonPending = true
         val token = ++seasonGeneration
         work({ RelatedWorks.nextSeason(current.series, repository.related(current.series.id)) { repository.related(it) } }, { next ->
@@ -6120,7 +6159,7 @@ class MainActivity : Activity() {
     private fun maybePrepareSeries() {
         val current = detail ?: return
         val p = player ?: return
-        if (library.kidsMode || !library.seriesAutoplay || !library.autoNext || !foreground || screen != "player" ||
+        if (offlinePlaybackEpisode > 0 || library.kidsMode || !library.seriesAutoplay || !library.autoNext || !foreground || screen != "player" ||
             !playbackReady || waitingForFirstFrame || playError || pendingEpisodeTarget != null ||
             suppressedNextSeriesId == current.series.id
         ) return
@@ -6171,7 +6210,7 @@ class MainActivity : Activity() {
     /** 整部播完且跨季没有接手时，继续播放相关剧单中的候选。 */
     private fun finishSeries(current: Detail): Boolean {
         val next = nextSeriesCandidate ?: return false
-        if (library.kidsMode || !library.seriesAutoplay || !library.autoNext || seasonSuppressed ||
+        if (offlinePlaybackEpisode > 0 || library.kidsMode || !library.seriesAutoplay || !library.autoNext || seasonSuppressed ||
             !foreground || sleepStopped || pausedForLifecycle ||
             suppressedNextSeriesId == current.series.id || alreadyFinished(next) ||
             detail?.series?.id != current.series.id) return false
@@ -6238,7 +6277,7 @@ class MainActivity : Activity() {
         library.flush()
         invalidatePage()
         releasePlayer()
-        if (directPlayback && !forceDetail && !phonePlayback) showCatalog()
+        if (offlinePlaybackEpisode > 0 || (directPlayback && !forceDetail && !phonePlayback)) showCatalog()
         else {
             directPlayback = false
             phonePlayback = false
@@ -6405,15 +6444,16 @@ class MainActivity : Activity() {
                         KeyEvent.KEYCODE_MEDIA_REWIND,
                     )
             ) {
-                if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0)
+                val seekKey = key == KeyEvent.KEYCODE_MEDIA_FAST_FORWARD || key == KeyEvent.KEYCODE_MEDIA_REWIND
+                if (event.action == KeyEvent.ACTION_DOWN && (event.repeatCount == 0 || seekKey))
                     when (key) {
                         KeyEvent.KEYCODE_MEDIA_PLAY -> requestPlayback(true)
                         KeyEvent.KEYCODE_MEDIA_PAUSE -> requestPlayback(false)
                         KeyEvent.KEYCODE_MEDIA_NEXT -> skipEpisode(1, event.downTime)
                         KeyEvent.KEYCODE_MEDIA_PREVIOUS -> skipEpisode(-1, event.downTime)
                         KeyEvent.KEYCODE_MEDIA_STOP -> returnToDetail()
-                        KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> seek(1, 0)
-                        KeyEvent.KEYCODE_MEDIA_REWIND -> seek(-1, 0)
+                        KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> seek(1, event.repeatCount)
+                        KeyEvent.KEYCODE_MEDIA_REWIND -> seek(-1, event.repeatCount)
                         else -> togglePlayback()
                     }
                 return true

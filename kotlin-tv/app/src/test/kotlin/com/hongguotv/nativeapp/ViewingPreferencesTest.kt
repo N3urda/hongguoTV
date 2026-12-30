@@ -5,6 +5,17 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ViewingPreferencesTest {
+    @Test fun seekStepsRestoreIndependentlyAndAccelerateAfterFourRepeats() {
+        fun decode(tap: Any, hold: Any) =
+            ViewingPreferences.decode(mapOf("seekTap" to tap, "seekHold" to hold)).seekSteps
+        assertEquals(SeekSteps(), decode("3", -1))
+        assertEquals(SeekSteps(5, 30), decode(5, 99))
+        val steps = decode(3, 15)
+        assertEquals(3000L, steps.millis(0))
+        assertEquals(3000L, steps.millis(4))
+        assertEquals(15000L, steps.millis(5))
+    }
+
     @Test fun kidsModeRequiresExplicitOptIn() {
         assertFalse(ViewingPreferences.decode(emptyMap<String, Any>()).kidsMode)
         assertFalse(ViewingPreferences.decode(mapOf("kidsMode" to "true")).kidsMode)
