@@ -16,6 +16,7 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.TrafficStats
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -27,6 +28,7 @@ import android.view.inputmethod.InputMethodManager
 import android.widget.*
 import androidx.media3.common.*
 import androidx.media3.exoplayer.DecoderCounters
+import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.analytics.AnalyticsListener
@@ -534,6 +536,17 @@ class MainActivity : Activity() {
     private fun playbackMaxQuality(id: String? = null) = qualityRecovery.maximum(id, requestedPlaybackQuality(id))
     private fun decoderScope(id: String) = "$id/${decoderMode(id).name}"
     private var video: RemoteVideo? = null
+    private var playbackEpisodeId = ""
+    private var playingLocal = false
+    // 断网续播时详情页不可用，只能从下载元数据还原真实集数。
+    private var offlinePlaybackEpisode = 0
+    private val offline by lazy {
+        OfflineDownloads(this, repository.http).also { downloads ->
+            downloads.onComplete = {
+                Toast.makeText(this, "离线缓存已完成，断网也能播放", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
     private var playbackReady = false
     private var pausedForLifecycle = false
     private lateinit var hud: LinearLayout
@@ -2722,6 +2735,17 @@ class MainActivity : Activity() {
                     lateinit var egress: TextView
                     egress = setting("网络出口  ·  ${library.egressMode.label}") { showEgressPicker(egress) }
                     content.addView(text("家中网络分发 IPv6 地址但无法连通时，选「仅 IPv4」可避免详情、找剧等页面请求超时；网络正常时保持「自动」。", 14f, muted))
+                    lateinit var offlineButton: TextView
+                    offlineButton = setting(offlineLabel()) { toggleOffline(offlineButton) }
+                    val offlineTick = object : Runnable {
+                        override fun run() {
+                            if (offlineButton.isAttachedToWindow) {
+                                offlineButton.text = offlineLabel()
+                                main.postDelayed(this, 700)
+                            }
+                        }
+                    }
+                    main.post(offlineTick)
                     toggle("常驻播放进度", library.alwaysShowProgress) { library.alwaysShowProgress = it }
                     toggle("显示网速", library.showNetworkSpeed) { library.showNetworkSpeed = it }
                     toggle("自动连播", library.autoNext) { library.autoNext = it }
@@ -2945,6 +2969,7 @@ class MainActivity : Activity() {
         phonePlayback = fromPhone
         directPlayback = resume && !fromHome
         detail = null
+        offlinePlaybackEpisode = 0
         synopsisExpanded = false
         val body = if (handset) {
             setViewingSystemBars(immersive = false)
@@ -3000,7 +3025,19 @@ class MainActivity : Activity() {
                 playEpisode(target.index, target.position, autoplay = detailAutoplay)
             },
             { problem ->
-                error(body, problem) {
+                // 断网打不开详情时，用已缓存的这一集直接续播，不再卡在错误页。
+                val cachedId = if (resume) offline.cachedEpisode(series.id) else null
+                if (cachedId != null) {
+                    detail = Detail(series, listOf(cachedId))
+                    episodeIndex = 0
+                    offlinePlaybackEpisode = offline.episodeNumber(cachedId)
+                    val progress = library.progress(series.id)
+                    playEpisode(
+                        0,
+                        if (progress?.episodeId == cachedId) progress.position else 0,
+                        autoplay = detailAutoplay,
+                    )
+                } else error(body, problem) {
                     if (cloudProgress != null && accountScope != cloudAccount.historyScope)
                         showCatalog()
                     else openDetail(series, resume, detailAutoplay, cloudProgress, fromRelated, fromHome, fromPhone)
@@ -3552,7 +3589,7 @@ class MainActivity : Activity() {
             }
             fitPlaybackOverlay()
         }
-        playbackTitle.text = "${data.series.title}  ·  第 ${episodeIndex+1} 集"
+        playbackTitle.text = "${data.series.title}  ·  第 ${playingEpisodeNumber()} 集"
         playbackText.text = preparingPlaybackText(recoveryDisplayActive, lastPlaybackFailure, false)
         progressBar.progress = 0
         setTouchOverlayVisible(false)
@@ -3573,6 +3610,8 @@ class MainActivity : Activity() {
             if (restoreControlTag != null) controls.findViewWithTag<View>(restoreControlTag)?.requestFocus()
         }
         syncMediaSession()
+        playbackEpisodeId = requestedId
+        playingLocal = false
         val ticket = generation
         var usedPending = false
         work(
@@ -3581,27 +3620,31 @@ class MainActivity : Activity() {
                     playbackPreparationUntil - android.os.SystemClock.elapsedRealtime()
                 if (remaining <= 0) throw java.net.SocketTimeoutException("播放准备超时")
                 RequestScope.withDeadline(System.nanoTime() + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(remaining)) {
-                    val prepared =
-                        prefetched
-                            ?: pending?.let {
-                                awaitPreparedEpisode(it, remaining).also { ready -> usedPending = ready != null }
+                    // 已离线缓存：完全跳过网络取流，断网也能直接播放。
+                    if (offline.file(requestedId) != null) null
+                    else {
+                        val prepared =
+                            prefetched
+                                ?: pending?.let {
+                                    awaitPreparedEpisode(it, remaining).also { ready -> usedPending = ready != null }
+                                }
+                        prepared
+                            ?: openStream(
+                                repository.http,
+                                repository,
+                                requestedId,
+                                maxQuality,
+                                { !library.autoQualityDowngrade || playbackSafety.accepts(it) && CodecCapabilities.supports(it, failureScope) },
+                                recentPlaybackSources,
+                                metadataAhead = data.episodes.drop(selectedIndex + 1).take(2),
+                                allowQualityFallback = library.autoQualityDowngrade,
+                                preferFullHd = true,
+                            ) {
+                                qualityRecovery.accepts(requestedId, it) &&
+                                    acceptsPlaybackTrack(it, playbackSafety, selectedDecoderMode, failureScope, library.autoQualityDowngrade)
                             }
-                    prepared
-                        ?: openStream(
-                            repository.http,
-                            repository,
-                            requestedId,
-                            maxQuality,
-                            { !library.autoQualityDowngrade || playbackSafety.accepts(it) && CodecCapabilities.supports(it, failureScope) },
-                            recentPlaybackSources,
-                            metadataAhead = data.episodes.drop(selectedIndex + 1).take(2),
-                            allowQualityFallback = library.autoQualityDowngrade,
-                            preferFullHd = true,
-                        ) {
-                            qualityRecovery.accepts(requestedId, it) &&
-                                acceptsPlaybackTrack(it, playbackSafety, selectedDecoderMode, failureScope, library.autoQualityDowngrade)
-                        }
-                        ?: throw java.io.IOException("没有电视可播放的清晰度，请稍后再试或选择其他剧集")
+                            ?: throw java.io.IOException("没有电视可播放的清晰度，请稍后再试或选择其他剧集")
+                    }
                 }
             },
             { opened ->
@@ -3609,9 +3652,20 @@ class MainActivity : Activity() {
                 if (pending != null) {
                     if (usedPending) playbackHttp = pending.http else closeTransport(pending.http)
                 }
-                val remote = opened.video
-                video = remote
-                applyOpenedStream(opened, requestedQuality)
+                val local = if (opened == null) offline.file(requestedId) else null
+                playingLocal = local != null
+                val remote = opened?.video
+                if (opened != null && remote != null) {
+                    video = remote
+                    applyOpenedStream(opened, requestedQuality)
+                } else {
+                    video = null
+                    quality = "本地"
+                    attemptedQuality = 0
+                    currentTrack = null
+                    currentRendition = null
+                    currentTiers = emptyList()
+                }
                 val p =
                     ensurePlayer()
                 p.setPlaybackSpeed(library.playbackSpeed)
@@ -3731,7 +3785,11 @@ class MainActivity : Activity() {
                     }
                 playerListener = listener
                 p.addListener(listener)
-                val source = episodeSource(remote, requestedId)
+                val source = when {
+                    local != null -> localSource(local, requestedId)
+                    remote != null -> episodeSource(remote, requestedId)
+                    else -> throw java.io.IOException("视频源已失效")
+                }
                 p.setMediaSource(source)
                 p.seekTo(position.coerceAtLeast(0))
                 p.prepare()
@@ -3917,14 +3975,89 @@ class MainActivity : Activity() {
             .build()
 
     private fun episodeSource(remote: RemoteVideo, id: String) =
-        playbackSourceFactory { VideoDataSource(remote) }
+        offline.file(id)?.let { localSource(it, id) }
+            ?: playbackSourceFactory { VideoDataSource(remote) }
+                .createMediaSource(
+                    MediaItem.Builder()
+                        .setMediaId(id)
+                        .setUri("hongguotv://episode/$id")
+                        .setMimeType(MimeTypes.VIDEO_MP4)
+                        .build()
+                )
+
+    /** 本地已缓存文件，由 media3 直接读取，不经过自建数据源。 */
+    private fun localSource(file: java.io.File, id: String) =
+        playbackSourceFactory { DefaultDataSource.Factory(applicationContext).createDataSource() }
             .createMediaSource(
                 MediaItem.Builder()
                     .setMediaId(id)
-                    .setUri("hongguotv://episode/$id")
+                    .setUri(Uri.fromFile(file))
                     .setMimeType(MimeTypes.VIDEO_MP4)
                     .build()
             )
+
+    private fun offlineLabel(): String {
+        val id = playbackEpisodeId
+        if (id.isEmpty()) return "离线缓存  ·  播放时可下载"
+        return when (offline.status(id).state) {
+            OfflineDownloads.State.DOWNLOADING -> "离线缓存  ·  下载中 ${offline.status(id).percent}%"
+            OfflineDownloads.State.DONE -> "离线缓存  ·  已下载（点击删除）"
+            OfflineDownloads.State.FAILED -> "离线缓存  ·  失败，点击重试"
+            else -> "离线缓存  ·  下载本集"
+        }
+    }
+
+    private fun toggleOffline(anchor: TextView) {
+        togglePlaybackOffline()
+        anchor.text = offlineLabel()
+    }
+
+    /** 播放中可直接下载/取消/删除本集；设置页只在有播放会话时才能真正开始下载。 */
+    private fun togglePlaybackOffline() {
+        val id = playbackEpisodeId
+        if (id.isEmpty()) {
+            Toast.makeText(this, "请先播放一集", Toast.LENGTH_SHORT).show()
+            return
+        }
+        when (offline.status(id).state) {
+            OfflineDownloads.State.DOWNLOADING -> offline.cancel(id)
+            OfflineDownloads.State.DONE -> offline.remove(id)
+            else -> {
+                val remote = video
+                if (remote == null) Toast.makeText(this, "请先播放本集再下载", Toast.LENGTH_SHORT).show()
+                else {
+                    val data = detail
+                    offline.start(
+                        id,
+                        remote,
+                        buildMap {
+                            data?.let {
+                                put("seriesId", it.series.id)
+                                put("title", it.series.title)
+                            }
+                            put("episode", (episodeIndex + 1).toString())
+                        },
+                    )
+                    Toast.makeText(this, "已开始下载本集，可继续观看", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+
+    private fun offlineMenuLabel(): String {
+        val id = playbackEpisodeId
+        if (id.isEmpty()) return "离线缓存  下载本集"
+        return when (offline.status(id).state) {
+            OfflineDownloads.State.DOWNLOADING -> "离线缓存  下载中 ${offline.status(id).percent}%（选择取消）"
+            OfflineDownloads.State.DONE -> "离线缓存  已下载（选择删除）"
+            OfflineDownloads.State.FAILED -> "离线缓存  失败，选择重试"
+            else -> "离线缓存  下载本集"
+        }
+    }
+
+    /** 播放中显示的集数：断网续播的本地集用下载时记录的集数。 */
+    private fun playingEpisodeNumber() =
+        if (offlinePlaybackEpisode > 0) offlinePlaybackEpisode else episodeIndex + 1
 
     private fun queuePreparedEpisode(key: String) {
         val p = player ?: return
@@ -4028,7 +4161,7 @@ class MainActivity : Activity() {
         prefetchAttemptAt = 0
         cancelRecovery()
         recovery.reset()
-        playbackTitle.text = "${data.series.title}  ·  第 ${episodeIndex+1} 集"
+        playbackTitle.text = "${data.series.title}  ·  第 ${playingEpisodeNumber()} 集"
         if (panel && completed) {
             if (pendingEpisodeTarget == null) showPanel()
         } else {
@@ -5030,7 +5163,7 @@ class MainActivity : Activity() {
         if (waitingForFirstFrame && !sleepStopped) {
             status(if (!requestedAutoplay && playbackReady)
                 (if (recoveryDisplayActive) "$lastPlaybackFailure\n" else "") + "已准备好 · 保持暂停，按播放开始"
-                else preparingPlaybackText(recoveryDisplayActive, lastPlaybackFailure, video != null))
+                else preparingPlaybackText(recoveryDisplayActive, lastPlaybackFailure, video != null || playingLocal))
             return
         }
         if (sleepStopped) {
@@ -5039,7 +5172,7 @@ class MainActivity : Activity() {
         }
         if (!playbackReady) {
             status((if (!requestedAutoplay) "准备后保持暂停 · " else "") +
-                (if (video == null) "正在获取播放地址…" else "正在缓冲…"))
+                (if (playingLocal) "正在读取本地缓存…" else if (video == null) "正在获取播放地址…" else "正在缓冲…"))
             return
         }
         if (p == null) return
@@ -5541,6 +5674,7 @@ class MainActivity : Activity() {
             add("画面 ${library.frameMode.label}" to { showFramePicker(anchor, true) })
             add("定时 ${sleepTimer.label()}" to { showSleepPicker(anchor) })
             add("从头播放" to { seekTo(0); hidePanel() })
+            add(offlineMenuLabel() to { togglePlaybackOffline(); showPlaybackSettings(anchor) })
             add("高级设置" to { showAdvancedPlaybackSettings(anchor) })
             if (!handset) add("画面旋转 ${library.videoRotation}°" to { showRotationPicker(anchor) })
             add("常驻播放进度 ${if (library.alwaysShowProgress) "开启" else "关闭"}" to {
