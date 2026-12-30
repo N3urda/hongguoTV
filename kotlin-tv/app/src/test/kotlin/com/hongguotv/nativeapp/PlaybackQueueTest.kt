@@ -225,6 +225,19 @@ class PlaybackQueueTest {
     }
 
     @Test
+    fun seasonLabelsDistinguishCheckpointsFromFinishedAndUpcomingWorks() = fixture { activity, _, library, _ ->
+        val series = Series("222", "长剧第二季", badge = "全 8 集")
+        val work = RelatedWork(series, "第2季", false, 2)
+        fun label(row: RelatedWork = work) = invoke(activity, "seasonLabel", row) as String
+        assertTrue(label().endsWith("已上线"))
+        library.save(WatchProgress(series, "333", 3, 1200, 90000, true, 1000))
+        assertTrue(label().endsWith("看到第 4 集"))
+        library.save(WatchProgress(series, "444", 7, 90000, 90000, true, 2000))
+        assertTrue(label().endsWith("已看完"))
+        assertTrue(label(work.copy(upcoming = true)).endsWith("待上线"))
+    }
+
+    @Test
     fun seasonEndWaitsForLookupAndCancellationDiscardsLateResult() = fixture { activity, fake, library, _ ->
         val current = Detail(Series("111", "长剧第一季"), listOf("101"))
         set(activity, "detail", current)

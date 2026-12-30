@@ -5830,6 +5830,18 @@ class MainActivity : Activity() {
         showHud()
     }
 
+    private fun seasonLabel(work: RelatedWork): String {
+        val series = work.series
+        val progress = library.progress(series.id)
+        val status = when {
+            work.upcoming -> "待上线"
+            alreadyFinished(series) -> "已看完"
+            progress != null -> "看到第 ${progress.episodeIndex + 1} 集"
+            else -> "已上线"
+        }
+        return listOf(work.season, series.title, status).filter { it.isNotBlank() }.joinToString("  ·  ")
+    }
+
     private fun chooseSeason(anchor: TextView) {
         val current = detail ?: return
         if (waitingForSeason) cancelNextSeason()
@@ -5846,8 +5858,8 @@ class MainActivity : Activity() {
                     tvTools.info("选季与相关剧集", if (rows == null) "加载失败，请稍后重试" else "暂无其他季或相关剧集", anchor)
                     return@post
                 }
-                tvTools.choose("选季与相关剧集 · ${current.series.title}",
-                    rows.map { "${it.series.title}  ·  ${it.label}" }, anchor, { index ->
+                tvTools.choose("当前 · ${current.series.title} · 第 ${playingEpisodeNumber()} 集",
+                    rows.map(::seasonLabel), anchor, { index ->
                         val row = rows[index]
                         if (row.upcoming) Toast.makeText(this, "本季尚未上线", Toast.LENGTH_SHORT).show()
                         else if (detail === current) {

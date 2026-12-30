@@ -46,6 +46,12 @@ object RustPlaybackCore {
     fun providerRevision(directory: String): Long =
         if (available) nativeProviderRevision(directory) else 0
 
+    fun providerStatus(directory: String): String? =
+        if (available) nativeProviderStatus(directory) else null
+
+    fun selectProvider(directory: String, revision: Long): Boolean =
+        available && nativeSelectProvider(directory, revision)
+
     fun stageProvider(directory: String, artifact: ByteArray): Long =
         if (available) nativeStageProvider(directory, artifact) else -1
 
@@ -78,6 +84,8 @@ object RustPlaybackCore {
     private external fun nativeProviderFeed(): String?
     private external fun nativeProviderEnabled(): Boolean
     private external fun nativeProviderRevision(directory: String): Long
+    private external fun nativeProviderStatus(directory: String): String?
+    private external fun nativeSelectProvider(directory: String, revision: Long): Boolean
     private external fun nativeStageProvider(directory: String, artifact: ByteArray): Long
     private external fun nativeProviderStep(directory: String, revision: Long, payload: ByteArray): ByteArray?
     private external fun nativeRejectProvider(directory: String, revision: Long)

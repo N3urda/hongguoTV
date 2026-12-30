@@ -157,6 +157,22 @@ class LivePlaybackInstrumentation : Instrumentation() {
         NativePlaybackProvider.configure(targetContext.filesDir)
         val path = File(targetContext.filesDir, "playback-provider").absolutePath
         val selected = RustPlaybackCore.providerRevision(path)
+        if (suite == "provider-rollback") {
+            val old = File(targetContext.filesDir, "provider-previous.hgp").readBytes()
+            val latest = File(targetContext.filesDir, "provider-fixture.hgp").readBytes()
+            val previous = NativePlaybackProvider.stage(old)
+            check(previous > 0 && NativePlaybackProvider.stage(latest) == providerRevision)
+            check(NativePlaybackProvider.status()?.previous == previous)
+            check(NativePlaybackProvider.select(previous))
+            check(NativePlaybackProvider.revision() == previous)
+            check(NativePlaybackProvider.select(0))
+            check(NativePlaybackProvider.revision() == 0L)
+            check(NativePlaybackProvider.status()?.selected == 0L)
+            check(NativePlaybackProvider.select(-1))
+            check(NativePlaybackProvider.revision() == providerRevision)
+            check(NativePlaybackProvider.stage(old) == 0L)
+            return
+        }
         if (suite == "provider-stage") {
             val fixture = File(targetContext.filesDir, "provider-fixture.hgp")
             check(fixture.length() in 1L..NativePlaybackProvider.MAX_PACKAGE_BYTES.toLong())
@@ -308,7 +324,7 @@ class LivePlaybackInstrumentation : Instrumentation() {
         var activity: MainActivity? = null
         try {
             check(targetContext.packageName.endsWith(".debug")) { "Use isolated debug app" }
-            if (suite in setOf("provider-stage", "provider-resolve", "provider-play", "provider-download")) {
+            if (suite in setOf("provider-rollback", "provider-stage", "provider-resolve", "provider-play", "provider-download")) {
                 if (suite == "provider-download") checkProviderDownload() else checkProvider()
                 result.putString("stream", "PASS: $suite on Android API ${Build.VERSION.SDK_INT} (${Build.SUPPORTED_ABIS.first()})\n")
                 finish(Activity.RESULT_OK, result)

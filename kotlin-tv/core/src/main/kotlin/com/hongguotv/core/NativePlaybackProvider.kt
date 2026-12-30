@@ -26,6 +26,18 @@ object NativePlaybackProvider {
     /** Reads verified local state. Call off the UI thread. */
     fun revision(): Long = directory?.let { RustPlaybackCore.providerRevision(it) } ?: 0L
 
+    data class Status(val active: Long, val previous: Long, val highest: Long, val selected: Long?)
+
+    fun status(): Status? {
+        val root = directory ?: return null
+        val json = JSONObject(RustPlaybackCore.providerStatus(root) ?: return null)
+        return Status(json.optLong("active_revision"), json.optLong("previous_revision"),
+            json.optLong("highest_revision"), if (json.isNull("selected_revision")) null else json.getLong("selected_revision"))
+    }
+
+    /** -1 follows the channel, 0 uses built-in rules, positive values must match the retained backup. */
+    fun select(revision: Long): Boolean = directory?.let { RustPlaybackCore.selectProvider(it, revision) } ?: false
+
     fun feed(): String? = if (directory != null) RustPlaybackCore.providerFeed() else null
 
     /** Positive is a staged revision, zero is a replay, negative is a rejected package. */

@@ -2,6 +2,7 @@ package com.hongguotv.nativeapp
 
 import android.app.Activity
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.TextView
@@ -999,6 +1000,21 @@ class HomeFeedScreenTest {
             // 可以提前读取推荐元数据，但此时只准备当前作品的视频。
             assertEquals(1, backend.prepares)
             val stage = get(screen, "stage") as View
+            fun touch(action: Int, x: Float, y: Float) {
+                val event = MotionEvent.obtain(0L, 50L, action, x, y, 0)
+                try { stage.dispatchTouchEvent(event) } finally { event.recycle() }
+            }
+            touch(MotionEvent.ACTION_DOWN, 150f, 150f)
+            touch(MotionEvent.ACTION_CANCEL, 150f, 10f)
+            assertEquals("1", state.current?.id)
+            touch(MotionEvent.ACTION_DOWN, 150f, 150f)
+            touch(MotionEvent.ACTION_UP, 150f, 10f)
+            pump(screen)
+            assertEquals("2", player.loaded)
+            touch(MotionEvent.ACTION_DOWN, 10f, 150f)
+            touch(MotionEvent.ACTION_UP, 150f, 150f)
+            pump(screen)
+            assertEquals("1", player.loaded)
             stage.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_RIGHT))
             pump(screen)
             assertEquals("2", player.loaded)

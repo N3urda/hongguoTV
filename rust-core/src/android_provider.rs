@@ -64,6 +64,31 @@ pub extern "system" fn Java_com_hongguotv_core_RustPlaybackCore_nativeProviderRe
 }
 
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_com_hongguotv_core_RustPlaybackCore_nativeProviderStatus(
+    mut env: JNIEnv<'_>,
+    _this: JObject<'_>,
+    directory: JString<'_>,
+) -> jstring {
+    store(&mut env, &directory)
+        .and_then(|store| store.status().ok())
+        .and_then(|status| serde_json::to_string(&status).ok())
+        .and_then(|json| env.new_string(json).ok())
+        .map_or(std::ptr::null_mut(), JString::into_raw)
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_hongguotv_core_RustPlaybackCore_nativeSelectProvider(
+    mut env: JNIEnv<'_>,
+    _this: JObject<'_>,
+    directory: JString<'_>,
+    revision: jlong,
+) -> jboolean {
+    store(&mut env, &directory)
+        .is_some_and(|store| revision >= -1 && store.select(u64::try_from(revision).ok()).is_ok())
+        .into()
+}
+
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_com_hongguotv_core_RustPlaybackCore_nativeStageProvider(
     mut env: JNIEnv<'_>,
     _this: JObject<'_>,

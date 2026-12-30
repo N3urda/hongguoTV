@@ -350,3 +350,31 @@ fn latest_channel_cannot_succeed_with_only_builtin_fallback_after_rejection() {
     assert!(store.active().is_none());
     assert!(store.install_latest(&package).is_err());
 }
+
+#[test]
+fn manual_rollback_survives_restart_without_accepting_replays_or_losing_leases() {
+    let path = tempfile::tempdir().unwrap();
+    let open = || ProviderStore::new(path.path(), fixture_key().verifying_key());
+    let store = open();
+    let wasm = trivial_module(ABI);
+    let package = |v| signed_package(&wasm, v, ABI);
+    store.install(&package(1)).unwrap();
+    store.install(&package(2)).unwrap();
+    let lease = store.acquire().unwrap();
+    assert!(store.select(Some(99)).is_err());
+    store.select(Some(1)).unwrap();
+    assert_eq!(open().active().unwrap().revision(), 1);
+    assert_eq!(store.install(&package(3)).unwrap(), None);
+    assert_eq!(store.status().unwrap().highest_revision, 2);
+    store.select(Some(0)).unwrap();
+    assert!(open().active().is_none());
+    assert!(store.by_revision(lease).is_some());
+    store.release(lease);
+    store.select(None).unwrap();
+    assert_eq!(store.active().unwrap().revision(), 2);
+    assert_eq!(store.install(&package(1)).unwrap(), None);
+    std::fs::write(path.path().join("provider-1.hgp"), b"invalid").unwrap();
+    assert!(store.select(Some(1)).is_err());
+    assert_eq!(store.active().unwrap().revision(), 2);
+    assert_eq!(store.install(&package(3)).unwrap(), Some(3));
+}

@@ -20,6 +20,9 @@ struct State {
     previous: Option<u64>,
     #[serde(default)]
     verified: Option<u64>,
+    // None follows the channel, zero selects built-in, otherwise a retained signed revision.
+    #[serde(default)]
+    selected: Option<u64>,
 }
 
 /// Both platforms load updates for new acquisitions; existing Arc/JNI leases keep their module.
@@ -94,7 +97,7 @@ impl ProviderStore {
         let (revision, _) = verify_package(package, &self.key)?;
         let _lock = self.lock()?;
         let mut state = self.state()?;
-        if revision <= state.highest {
+        if state.selected.is_some() || revision <= state.highest {
             return Ok(None);
         }
         Provider::open(package, &self.key)?;
@@ -154,6 +157,7 @@ impl ProviderStore {
             .find(|entry| {
                 entry.available()
                     && [state.current, state.previous].contains(&Some(entry.revision()))
+                    && state.selected.is_none_or(|v| v == entry.revision())
             })
             .cloned()
     }
@@ -183,6 +187,22 @@ impl ProviderStore {
         }
     }
 
+    /// Explicit selection never changes the anti-replay high water or invalidates leases.
+    pub fn select(&self, revision: Option<u64>) -> Result<()> {
+        let _lock = self.lock()?;
+        let mut state = self.state()?;
+        if let Some(v) = revision.filter(|v| *v != 0) {
+            ensure!(state.previous == Some(v), "此版本不再可回滚");
+            let bytes = read_limited(&self.artifact(v), MAX_PACKAGE_BYTES)?;
+            ensure!(
+                Provider::open(&bytes, &self.key)?.revision() == v,
+                "规则版本不匹配"
+            );
+        }
+        state.selected = revision;
+        self.save_state(&state)
+    }
+
     pub fn status(&self) -> Result<ProviderStatus> {
         let active_revision = self.active().map(|p| p.revision());
         if !self.root.exists() {
@@ -192,6 +212,7 @@ impl ProviderStore {
                 staged_revision: None,
                 previous_revision: None,
                 highest_revision: 0,
+                selected_revision: None,
             });
         }
         let _lock = self.lock()?;
@@ -202,6 +223,7 @@ impl ProviderStore {
             staged_revision: state.current.filter(|v| Some(*v) != active_revision),
             previous_revision: state.previous,
             highest_revision: state.highest,
+            selected_revision: state.selected,
         })
     }
 
@@ -279,6 +301,9 @@ impl ProviderStore {
             state.previous = None;
         } else {
             return Ok(());
+        }
+        if state.selected == Some(revision) {
+            state.selected = Some(0);
         }
         if state.verified == Some(revision) {
             state.verified = None;
@@ -396,4 +421,5 @@ pub struct ProviderStatus {
     pub staged_revision: Option<u64>,
     pub previous_revision: Option<u64>,
     pub highest_revision: u64,
+    pub selected_revision: Option<u64>,
 }

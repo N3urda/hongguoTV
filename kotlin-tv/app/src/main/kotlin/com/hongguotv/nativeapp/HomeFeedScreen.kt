@@ -11,6 +11,8 @@ import android.os.Looper
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.ViewConfiguration
 import android.view.View
 import android.widget.*
 import com.hongguotv.core.*
@@ -305,7 +307,7 @@ internal class HomeFeedScreen(
         positionLabel.gravity = Gravity.CENTER
         positionLabel.setPadding(0, 0, 0, 0)
         addView(positionLabel, lp(-1, dp(24)))
-        addView(label("← →  换剧     OK  暂停 / 继续     ↓  操作     ↑  分类", 12f, TvStyle.muted).apply {
+        addView(label("← → 或滑动换剧    OK 或点按暂停 / 继续    ↓ 操作    ↑ 分类", 12f, TvStyle.muted).apply {
             gravity = Gravity.CENTER
         }, lp(-1, dp(24)))
         stage.nextFocusLeftId = stage.id
@@ -322,6 +324,33 @@ internal class HomeFeedScreen(
             hero.background = TvStyle.card(activity, focused)
         }
         stage.setOnClickListener { toggle() }
+        val slop = ViewConfiguration.get(activity).scaledTouchSlop
+        var startX = 0f
+        var startY = 0f
+        var tracking = false
+        stage.setOnTouchListener { view, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    startX = event.x
+                    startY = event.y
+                    tracking = true
+                }
+                MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN -> tracking = false
+                MotionEvent.ACTION_UP -> if (tracking) {
+                    tracking = false
+                    val dx = event.x - startX
+                    val dy = event.y - startY
+                    val x = kotlin.math.abs(dx)
+                    val y = kotlin.math.abs(dy)
+                    when {
+                        x >= dp(48) && x > y * 1.25f -> move(if (dx < 0) 1 else -1)
+                        y >= dp(48) && y > x * 1.25f -> move(if (dy < 0) 1 else -1)
+                        x < slop && y < slop -> view.performClick()
+                    }
+                }
+            }
+            true
+        }
         hero.setOnClickListener { toggle() }
         stage.setOnKeyListener { _, key, event ->
             when (key) {

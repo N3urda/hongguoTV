@@ -133,6 +133,7 @@ class AppUpdater(
         interrupt()
         dialog?.dismiss()
         optionsDialog?.dismiss()
+        rules.dismiss()
     }
 
     fun interrupt() {
@@ -152,15 +153,46 @@ class AppUpdater(
 
     private var ruleView: TextView? = null
 
-    private fun refreshRuleVersion() {
+    private val rules = RuleManager(activity, preferences, ::changeRule)
+
+    private fun changeRule(revision: Long?) {
+        if (!active || busy || !idle()) {
+            updateStatus("请等待当前任务结束后重试")
+            return
+        }
+        updateStatus(if (revision == null) "正在检查取流规则…" else "正在切换规则…")
+        work({
+            if (revision == null) {
+                val feed = NativePlaybackProvider.feed() ?: throw IOException("当前构建未启用规则更新")
+                val staged = stageProvider(feed)
+                if (staged > 0) "已安装规则 $staged，下次取流生效" else "没有更高版本的规则"
+            } else {
+                val result = when {
+                    !NativePlaybackProvider.select(revision) -> "切换失败，请检查备份是否有效及存储空间"
+                    revision < 0 -> "已恢复自动选择规则"
+                    revision == 0L -> "已固定使用内置规则"
+                    else -> "已回滚并固定到 $revision"
+                }
+                rules.record(result)
+                result
+            }
+        }) { result ->
+            updateStatus(result)
+            refreshRuleVersion()
+        }
+    }
+
+    private fun refreshRuleVersion(manage: Boolean = false) {
         val view = ruleView ?: return
         worker.execute {
-            val revision = runCatching { NativePlaybackProvider.revision() }.getOrNull()
+            val state = runCatching { NativePlaybackProvider.status() }.getOrNull()
             main.post {
-                if (view === ruleView) view.text = when {
-                    revision == null -> "取流规则版本读取失败"
-                    revision <= 0 -> "取流规则  ·  内置版本"
-                    else -> "取流规则  ·  $revision（自动线路）"
+                if (view !== ruleView || !active) return@post
+                if (state == null) view.text = "取流规则状态不可用"
+                else {
+                    val revision = state.active.takeIf { it > 0 }?.toString() ?: "内置版本"
+                    view.text = "取流规则  ·  $revision（自动线路）" + if (state.selected != null) " · 已固定" else ""
+                    if (manage && dialog?.isShowing == true) rules.show(state)
                 }
             }
         }
@@ -212,6 +244,10 @@ class AppUpdater(
             setTextColor(TvStyle.muted)
         }
         body.addView(ruleView)
+        body.addView(android.widget.Button(activity).apply {
+            text = "规则管理与回滚"
+            setOnClickListener { refreshRuleVersion(manage = true) }
+        })
         refreshRuleVersion()
         body.addView(
             CheckBox(activity).apply {
@@ -253,6 +289,7 @@ class AppUpdater(
             if (dialog === next) {
                 dialog = null
                 statusView = null
+                rules.dismiss()
                 ruleView = null
             }
             if (from?.isAttachedToWindow == true) from.requestFocus()
@@ -309,9 +346,22 @@ class AppUpdater(
 
     private fun stageProvider(feed: String): Long {
         preferences.edit().putLong("last_provider_attempt", System.currentTimeMillis()).apply()
-        return repository.installProvider(feed) { packageBytes ->
-            if (Thread.currentThread().isInterrupted) throw IOException("规则更新已取消")
-            NativePlaybackProvider.stage(packageBytes).also { main.post { refreshRuleVersion() } }
+        if (NativePlaybackProvider.status()?.selected != null) return 0
+        return try {
+            val result = repository.installProvider(feed) { packageBytes ->
+                if (Thread.currentThread().isInterrupted) throw IOException("规则更新已取消")
+                NativePlaybackProvider.stage(packageBytes)
+            }
+            rules.record(if (result > 0) "安装规则 $result" else "未发现更高版本")
+            main.post { refreshRuleVersion() }
+            result
+        } catch (e: Exception) {
+            if (!Thread.currentThread().isInterrupted) rules.record(when {
+                e is java.net.SocketTimeoutException -> "规则下载超时"
+                e.message?.contains("校验失败") == true -> "规则签名或版本校验失败"
+                else -> "规则下载或安装失败"
+            })
+            throw e
         }
     }
 
