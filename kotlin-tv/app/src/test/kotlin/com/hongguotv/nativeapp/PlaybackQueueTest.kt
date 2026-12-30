@@ -313,6 +313,22 @@ class PlaybackQueueTest {
     }
 
     @Test
+    fun remoteWithIndependentReleaseTimeCanExitAfterAutoplay() = fixture { activity, fake, library, _ ->
+        blockDuplicateMetadataRequests(activity)
+        invoke(activity, "queuePreparedEpisode", "102:${library.maxQuality}")
+        fake.index = 1
+        assertEquals(true, invoke(activity, "advanceQueuedEpisode", 90000L, true))
+        invoke(activity, "playbackFirstFrame")
+        val now = android.os.SystemClock.uptimeMillis()
+        fun remote(action: Int, time: Long) = KeyEvent(time, time, action, KeyEvent.KEYCODE_BACK,
+            0, 0, 12, 158, KeyEvent.FLAG_FROM_SYSTEM, InputDevice.SOURCE_KEYBOARD)
+        activity.dispatchKeyEvent(remote(KeyEvent.ACTION_DOWN, now))
+        activity.dispatchKeyEvent(remote(KeyEvent.ACTION_UP, now + 80))
+        assertEquals("detail", get(activity, "screen"))
+        assertNull(get(activity, "player"))
+    }
+
+    @Test
     fun hdmiCecReleaseWithItsOwnTimestampExitsFullscreenExactlyOnce() = fixture { activity, _, _, _ ->
         blockDuplicateMetadataRequests(activity)
         (get(activity, "hud") as View).visibility = View.GONE

@@ -15,8 +15,19 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [26])
 class FeedStartupCacheTest {
+    // Robolectric swaps the codec list between tests, while both caches survive in the SDK sandbox.
+    @org.junit.After
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    fun clearCodecCaches() {
+        androidx.media3.exoplayer.mediacodec.MediaCodecUtil.clearDecoderInfoCache()
+        org.robolectric.util.ReflectionHelpers.getStaticField<MutableMap<String, Boolean>>(
+            CodecCapabilities::class.java, "verdicts"
+        ).clear()
+    }
+
     @org.junit.Before
     fun installAvcDecoderForMediaFixtures() {
+        clearCodecCaches()
         val capabilities = android.media.MediaCodecInfo.CodecCapabilities.createFromProfileLevel(
             "video/avc", android.media.MediaCodecInfo.CodecProfileLevel.AVCProfileHigh,
             android.media.MediaCodecInfo.CodecProfileLevel.AVCLevel51,

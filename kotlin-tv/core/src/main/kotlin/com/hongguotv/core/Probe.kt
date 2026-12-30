@@ -116,7 +116,8 @@ fun main(args: Array<String>) {
             val detail = repository.detail(seriesId)
             println("verify title=${detail.series.title}; episodes=${detail.episodes.size}")
             detail.episodes.take(count).forEachIndexed { index, id ->
-                val stream = repository.stream(id, 720)
+                val stream = repository.streamLadderWithCompatibility(id).select(720)?.toStreamInfo()
+                    ?: error("没有可验证的播放清晰度")
                 RemoteVideo(repository.http, stream).use { remote ->
                     remote.prepare()
                     val first = remote.read(0, minOf(remote.total, 1024 * 1024).toInt())
