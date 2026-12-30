@@ -3,6 +3,9 @@ package com.hongguotv.qtbridge
 
 import java.io.File
 import java.io.FileOutputStream
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption.ATOMIC_MOVE
+import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -16,7 +19,7 @@ internal fun File.publish(json: JSONObject) {
             it.write(json.toString().toByteArray())
             it.fd.sync()
         }
-        check(tmp.renameTo(this))
+        Files.move(tmp.toPath(), toPath(), ATOMIC_MOVE, REPLACE_EXISTING)
     } finally { tmp.delete() }
 }
 
