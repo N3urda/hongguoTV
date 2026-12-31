@@ -15,6 +15,7 @@ import com.hongguotv.core.Detail
 
 /** Explicit real-network acceptance: uses the Activity's production player, never a sample URL. */
 class LivePlaybackInstrumentation : Instrumentation() {
+    private var accountStorage: String? = null
     private var updateArgs: Bundle? = null
     private var audioProbeArgs: Bundle? = null
     private var issue102Samples = false
@@ -28,6 +29,7 @@ class LivePlaybackInstrumentation : Instrumentation() {
     private var hevcRecovery = false
     private var softwareOverload = false
     override fun onCreate(arguments: Bundle?) {
+        accountStorage = arguments?.getString("accountStorage")
         if (arguments?.getString("updateAcceptance") != null) updateArgs = arguments
         if (arguments?.getString("audioProbe") == "true") audioProbeArgs = arguments
         issue102Samples = arguments?.getString("issue102Samples") == "true"
@@ -45,6 +47,7 @@ class LivePlaybackInstrumentation : Instrumentation() {
     private fun field(name: String) = MainActivity::class.java.getDeclaredField(name).apply { isAccessible = true }
 
     override fun onStart() {
+        accountStorage?.let { AccountStorageAcceptance.run(this, it); return }
         updateArgs?.let { UpdateAcceptance.run(this, it); return }
         audioProbeArgs?.let { AudioPlaybackAcceptance.run(this, it); return }
         if (decoderStability) { DecoderStabilityAcceptance.run(this, lowMemoryProfile, hevcRecovery, softwareOverload); return }
