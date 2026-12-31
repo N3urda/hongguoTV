@@ -10,19 +10,16 @@ import javax.crypto.spec.GCMParameterSpec
 /** The stored format is IV + authenticated ciphertext; legacy Android 5 used a 16-byte IV. */
 internal object AccountCipher {
     fun encrypt(plain: ByteArray, key: SecretKey, legacyKey: Boolean): ByteArray {
-        val cipher = storageStep(StorageStage.CIPHER_INIT) {
-            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-            if (legacyKey) {
-                val iv = ByteArray(12).also { SecureRandom().nextBytes(it) }
-                cipher.init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(128, iv))
-            } else {
-                // Android Keystore generates its own IV; caller-supplied IVs are prohibited.
-                cipher.init(Cipher.ENCRYPT_MODE, key)
-            }
-            check(cipher.iv.size == 12) { "账号加密格式不兼容" }
-            cipher
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        if (legacyKey) {
+            val iv = ByteArray(12).also { SecureRandom().nextBytes(it) }
+            cipher.init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(128, iv))
+        } else {
+            // Android Keystore generates its own IV; caller-supplied IVs are prohibited.
+            cipher.init(Cipher.ENCRYPT_MODE, key)
         }
-        return storageStep(StorageStage.ENCRYPT) { cipher.iv + cipher.doFinal(plain) }
+        check(cipher.iv.size == 12) { "账号加密格式不兼容" }
+        return cipher.iv + cipher.doFinal(plain)
     }
 
     fun decrypt(bytes: ByteArray, key: SecretKey, legacyKey: Boolean): ByteArray {
