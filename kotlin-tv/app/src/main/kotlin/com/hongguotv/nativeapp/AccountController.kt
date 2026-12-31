@@ -35,6 +35,8 @@ internal class AccountStore(
     private val prefs = context.getSharedPreferences("cloud_account_secure", Context.MODE_PRIVATE)
     private val alias = "hongguotv.cloud.account.v1"
 
+    private val rsa by lazy { RsaAccountKey("$alias.oaep") }
+    private val envelope = "wrapped_key_oaep_v1"
     private val keys by lazy { injectedKeys ?: androidAccountKeys(alias) }
 
     // Android 5 使用 Keystore RSA 包装随机 AES 密钥；磁盘不保存明文密钥。
@@ -68,25 +70,59 @@ internal class AccountStore(
 
     fun read(): AccountCredentials? {
         val raw = prefs.getString("session", null) ?: return null
+        val wrapped = prefs.getString(envelope, null)
         val legacy = usesLegacyKey()
-        val key = if (legacy) legacyKey() else keys.existing()
-        val plain = AccountCipher.decrypt(Base64.decode(raw, Base64.NO_WRAP), key, legacy)
-        return AccountCredentials.fromJson(String(plain, Charsets.UTF_8))
+        val key = when {
+            wrapped != null -> rsa.open(wrapped)
+            legacy -> {
+                check(prefs.contains("wrapped_key")) { "登录密钥缺失，请重新登录" }
+                legacyKey()
+            }
+            else -> keys.existing()
+        }
+        val plain = AccountCipher.decrypt(Base64.decode(raw, Base64.NO_WRAP), key, legacy && wrapped == null)
+        return try {
+            AccountCredentials.fromJson(String(plain, Charsets.UTF_8))
+        } finally {
+            plain.fill(0)
+        }
     }
 
     fun save(credentials: AccountCredentials) {
         val legacy = usesLegacyKey()
-        val key = if (legacy) legacyKey() else keys.forSave()
-        val plain = credentials.toJson().toByteArray(Charsets.UTF_8)
-        val raw = accountStorageStep("加密") { AccountCipher.encrypt(plain, key, legacy) }
-        if (!legacy) {
-            val persistedKey = keys.existing()
-            accountStorageStep("登录态解密校验") {
-                check(AccountCipher.decrypt(raw, persistedKey, false).contentEquals(plain))
+        var wrapped = prefs.getString(envelope, null)
+        val key = when {
+            wrapped != null -> rsa.open(wrapped)
+            legacy -> legacyKey()
+            else -> try {
+                keys.forSave()
+            } catch (failure: AesProvisionFailure) {
+                // Existing sessions must keep their original storage mode and key.
+                if (prefs.contains("session")) throw failure
+                val candidate = rsa.create()
+                wrapped = candidate
+                rsa.open(candidate)
             }
         }
+        val plain = credentials.toJson().toByteArray(Charsets.UTF_8)
+        val raw = try {
+            val ciphertext = accountStorageStep("加密") { AccountCipher.encrypt(plain, key, legacy && wrapped == null) }
+            if (!legacy || wrapped != null) {
+                val persistedKey = wrapped?.let { rsa.open(it) } ?: keys.existing()
+                accountStorageStep("登录态解密校验") {
+                    val restored = AccountCipher.decrypt(ciphertext, persistedKey, false)
+                    try { check(restored.contentEquals(plain)) } finally { restored.fill(0) }
+                }
+            }
+            ciphertext
+        } finally {
+            plain.fill(0)
+        }
+        // The new envelope and session must become visible together, after verification.
         accountStorageStep("登录态写入") {
-            check(prefs.edit().putString("session", Base64.encodeToString(raw, Base64.NO_WRAP)).commit())
+            val edit = prefs.edit().putString("session", Base64.encodeToString(raw, Base64.NO_WRAP))
+            if (wrapped != null) edit.putString(envelope, wrapped)
+            check(edit.commit())
         }
     }
 
