@@ -8,8 +8,6 @@ import android.app.AlertDialog
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
-import android.security.keystore.KeyGenParameterSpec
-import android.security.keystore.KeyProperties
 import android.text.InputType
 import android.util.Base64
 import android.text.Editable
@@ -30,9 +28,14 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 
 /** Credentials stay in an Android Keystore encrypted partition, outside library exports. */
-private class AccountStore(private val context: Context) {
+internal class AccountStore(
+    private val context: Context,
+    injectedKeys: AccountKeys? = null,
+) {
     private val prefs = context.getSharedPreferences("cloud_account_secure", Context.MODE_PRIVATE)
     private val alias = "hongguotv.cloud.account.v1"
+
+    private val keys by lazy { injectedKeys ?: androidAccountKeys(alias) }
 
     // Android 5 使用 Keystore RSA 包装随机 AES 密钥；磁盘不保存明文密钥。
     @Suppress("DEPRECATION")
@@ -61,39 +64,29 @@ private class AccountStore(private val context: Context) {
         return key
     }
 
-    private fun key(): SecretKey {
-        if (android.os.Build.VERSION.SDK_INT < 23 || prefs.contains("wrapped_key")) return legacyKey()
-        val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        (store.getKey(alias, null) as? SecretKey)?.let {
-            return it
-        }
-        return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
-            .apply {
-                init(
-                    KeyGenParameterSpec.Builder(
-                            alias,
-                            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
-                        )
-                        .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-                        .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-                        .build()
-                )
-            }
-            .generateKey()
-    }
-
     private fun usesLegacyKey() = android.os.Build.VERSION.SDK_INT < 23 || prefs.contains("wrapped_key")
 
     fun read(): AccountCredentials? {
         val raw = prefs.getString("session", null) ?: return null
-        val plain = AccountCipher.decrypt(Base64.decode(raw, Base64.NO_WRAP), key(), usesLegacyKey())
+        val legacy = usesLegacyKey()
+        val key = if (legacy) legacyKey() else keys.existing()
+        val plain = AccountCipher.decrypt(Base64.decode(raw, Base64.NO_WRAP), key, legacy)
         return AccountCredentials.fromJson(String(plain, Charsets.UTF_8))
     }
 
     fun save(credentials: AccountCredentials) {
-        val raw = AccountCipher.encrypt(credentials.toJson().toByteArray(Charsets.UTF_8), key(), usesLegacyKey())
-        check(prefs.edit().putString("session", Base64.encodeToString(raw, Base64.NO_WRAP)).commit()) {
-            "保存登录态失败"
+        val legacy = usesLegacyKey()
+        val key = if (legacy) legacyKey() else keys.forSave()
+        val plain = credentials.toJson().toByteArray(Charsets.UTF_8)
+        val raw = accountStorageStep("加密") { AccountCipher.encrypt(plain, key, legacy) }
+        if (!legacy) {
+            val persistedKey = keys.existing()
+            accountStorageStep("登录态解密校验") {
+                check(AccountCipher.decrypt(raw, persistedKey, false).contentEquals(plain))
+            }
+        }
+        accountStorageStep("登录态写入") {
+            check(prefs.edit().putString("session", Base64.encodeToString(raw, Base64.NO_WRAP)).commit())
         }
     }
 
