@@ -21,6 +21,11 @@ internal inline fun <T> accountStorageStep(operation: String, action: () -> T): 
         throw IllegalStateException("${operation}失败（${error.javaClass.simpleName}）")
     }
 
+/** Only this failure permits trying a different key type. Never catch lookup errors as absence. */
+internal class AesProvisionFailure(generate: Exception, imported: Exception) : IllegalStateException(
+    "密钥生成失败（${generate.javaClass.simpleName}），密钥导入失败（${imported.javaClass.simpleName}）"
+)
+
 /** Only provision on a new login. A restore must never replace the key for existing ciphertext. */
 internal class AccountKeys(
     private val lookup: () -> SecretKey?,
@@ -39,9 +44,9 @@ internal class AccountKeys(
             try {
                 importRandom()
             } catch (error: Exception) {
-                throw IllegalStateException(
-                    "密钥生成失败（${failure.javaClass.simpleName}），密钥导入失败（${error.javaClass.simpleName}）"
-                )
+                // An import can also return an error after persisting a usable entry.
+                lookup()?.let { return it }
+                throw AesProvisionFailure(failure, error)
             }
         }
         existing()
