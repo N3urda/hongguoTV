@@ -307,8 +307,6 @@ internal class HomeFeedScreen(
                     if (index < buttons.lastIndex) rightMargin = dp(10)
                 },
             )
-            b.nextFocusLeftId = buttons.getOrNull(index - 1)?.id ?: b.id
-            b.nextFocusRightId = buttons.getOrNull(index + 1)?.id ?: b.id
             b.nextFocusUpId = stage.id
             b.nextFocusDownId = b.id
         }
@@ -323,7 +321,6 @@ internal class HomeFeedScreen(
         stage.nextFocusLeftId = stage.id
         stage.nextFocusRightId = stage.id
         stage.nextFocusUpId = recommendButton.id
-        stage.nextFocusDownId = watchButton.id
         nav.forEach {
             it.nextFocusDownId =
                 (if (state.recommendation) recommendButton
@@ -560,7 +557,27 @@ internal class HomeFeedScreen(
     private fun showActions() {
         actions.visibility = View.VISIBLE
         paintActions()
-        (if (watchButton.isEnabled) watchButton else stage).requestFocus()
+        (buttons.firstOrNull { it.isEnabled } ?: stage).requestFocus()
+    }
+
+    // The related count arrives asynchronously and filters can leave only preferences enabled.
+    private fun linkActions() {
+        var previous: View? = null
+        stage.nextFocusDownId = stage.id
+        for (button in buttons) {
+            if (!button.isEnabled) continue
+            if (previous == null) stage.nextFocusDownId = button.id
+            else previous.nextFocusRightId = button.id
+            button.nextFocusLeftId = previous?.id ?: button.id
+            button.nextFocusRightId = button.id
+            previous = button
+        }
+    }
+
+    private fun selectType(button: TextView, selected: Boolean) {
+        if (button.isSelected == selected) return
+        button.isSelected = selected
+        paintButton(button)
     }
 
     private fun paintActions() {
@@ -578,20 +595,20 @@ internal class HomeFeedScreen(
         favoriteButton.isEnabled = state.current != null
         val relatedCount = state.current?.id?.let { relatedCounts[it] }
         relatedButton.isEnabled = state.current != null && relatedCount?.first != 0
-        relatedButton.text = when {
+        val relatedLabel = when {
             relatedCount == null -> "相关剧集 / 预约"
             relatedCount.first == 0 -> "暂无相关剧集"
             relatedCount.second > 0 -> "相关 ${relatedCount.first} 部 · 可预约 ${relatedCount.second} 部"
             else -> "相关剧集 ${relatedCount.first} 部"
         }
-        if (!relatedButton.isEnabled && relatedButton.hasFocus()) watchButton.requestFocus()
-        favoriteButton.text = state.current?.let { favoriteLabel(it.id) } ?: "账户收藏"
-        recommendButton.isSelected = state.recommendation
-        comicButton.isSelected = !state.recommendation && state.category == DramaCategory.COMIC
-        realButton.isSelected = !state.recommendation && state.category == DramaCategory.REAL
-        paintButton(recommendButton)
-        paintButton(comicButton)
-        paintButton(realButton)
+        linkActions()
+        if (relatedButton.text != relatedLabel) relatedButton.text = relatedLabel
+        if (buttons.any { !it.isEnabled && it.hasFocus() }) (buttons.firstOrNull { it.isEnabled } ?: stage).requestFocus()
+        val favoriteText = state.current?.let { favoriteLabel(it.id) } ?: "账户收藏"
+        if (favoriteButton.text != favoriteText) favoriteButton.text = favoriteText
+        selectType(recommendButton, state.recommendation)
+        selectType(comicButton, !state.recommendation && state.category == DramaCategory.COMIC)
+        selectType(realButton, !state.recommendation && state.category == DramaCategory.REAL)
         info.visibility = View.VISIBLE
         tag.visibility = info.visibility
         stage.keepScreenOn = active && clip != null && !state.userPaused && !state.ended && !failed
@@ -875,7 +892,8 @@ internal class HomeFeedScreen(
             }
             if (advance) state.move(1)
             if (state.current == null) {
-                status.text = "暂时没有可播放的作品，可切换类型或重试"
+                status.text = if (filtered && feedback != null) "本批作品已被过滤，按下键调整推荐偏好"
+                    else "暂时没有可播放的作品，可切换类型或重试"
                 failed = true
                 paintActions()
             } else loadCurrent()

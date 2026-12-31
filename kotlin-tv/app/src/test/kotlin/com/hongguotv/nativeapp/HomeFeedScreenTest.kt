@@ -23,6 +23,57 @@ import org.robolectric.shadows.ShadowLooper
 @Config(sdk = [21, 23, 26], qualifiers = "w960dp-h540dp-land-mdpi")
 @LooperMode(LooperMode.Mode.PAUSED)
 class HomeFeedScreenTest {
+    @Test fun remoteCanRecoverWhenAllCardsAreFiltered() {
+        val controller = Robolectric.buildActivity(Activity::class.java).setup()
+        val activity = controller.get()
+        val state = DramaFeedState()
+        var opened = false
+        val screen = HomeFeedScreen(activity, state, listOf(TextView(activity)), {}, { _, _ -> },
+            { "收藏" }, Backend(), Playback(activity, prefetchEnabled = false),
+            createRanker = { { page -> page.copy(items = emptyList()) } },
+            feedback = { current, _ -> assertNull(current); opened = true })
+        try {
+            activity.setContentView(screen)
+            screen.start(true, false)
+            pump(screen)
+            val stage = get(screen, "stage") as View
+            val preferences = texts(screen).single { it.text == "推荐偏好" }
+            assertTrue((get(screen, "status") as TextView).text.contains("过滤"))
+            stage.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_DOWN))
+            assertTrue(preferences.hasFocus())
+            assertEquals(preferences.id, preferences.nextFocusLeftId)
+            preferences.performClick()
+            assertTrue(opened)
+            assertTrue(screen.back())
+            assertTrue(stage.hasFocus())
+        } finally { screen.close(); controller.pause().stop().destroy() }
+    }
+
+    @Test fun remoteSkipsUnavailableRelatedButtonAndRestoresLinks() {
+        val controller = Robolectric.buildActivity(Activity::class.java).setup()
+        val activity = controller.get()
+        val state = DramaFeedState().apply { append(CatalogPage(listOf(Series("1", "测试")), false), 1) }
+        val screen = HomeFeedScreen(activity, state, listOf(TextView(activity)), {}, { _, _ -> },
+            { "收藏" }, Backend(), Playback(activity, prefetchEnabled = false), feedback = { _, _ -> })
+        try {
+            activity.setContentView(screen)
+            val preferences = texts(screen).single { it.text == "推荐偏好" }
+            val related = get(screen, "relatedButton") as View
+            val favorite = get(screen, "favoriteButton") as View
+            @Suppress("UNCHECKED_CAST")
+            val counts = get(screen, "relatedCounts") as MutableMap<String, Pair<Int, Int>>
+            counts["1"] = 0 to 0
+            screen.refreshAccountLabel()
+            assertEquals(preferences.id, favorite.nextFocusRightId)
+            assertEquals(favorite.id, preferences.nextFocusLeftId)
+            counts["1"] = 2 to 1
+            screen.refreshAccountLabel()
+            assertEquals(related.id, favorite.nextFocusRightId)
+            assertEquals(related.id, preferences.nextFocusLeftId)
+        } finally { screen.close(); controller.pause().stop().destroy() }
+    }
+
+
     @Test fun captureLibraryOnUiThreadButRankOnWorker() {
         val controller = Robolectric.buildActivity(Activity::class.java).setup()
         val activity = controller.get()
