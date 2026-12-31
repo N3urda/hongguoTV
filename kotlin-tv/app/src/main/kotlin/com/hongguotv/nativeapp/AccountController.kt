@@ -42,22 +42,33 @@ private class AccountStore(private val context: Context) {
         val wrapped = prefs.getString("wrapped_key", null)
         if (!store.containsAlias(rsaAlias)) {
             check(wrapped == null) { "账号加密密钥已丢失，请重新登录" }
-            val start = java.util.Calendar.getInstance()
-            val end = java.util.Calendar.getInstance().apply { add(java.util.Calendar.YEAR, 30) }
-            java.security.KeyPairGenerator.getInstance("RSA", "AndroidKeyStore").apply {
-                initialize(android.security.KeyPairGeneratorSpec.Builder(context)
-                    .setAlias(rsaAlias).setSubject(javax.security.auth.x500.X500Principal("CN=HongguoTV"))
-                    .setSerialNumber(java.math.BigInteger.ONE).setStartDate(start.time).setEndDate(end.time).build())
-            }.generateKeyPair()
+            storageStep(StorageStage.KEY_GENERATION) {
+                val start = java.util.Calendar.getInstance()
+                val end = java.util.Calendar.getInstance().apply { add(java.util.Calendar.YEAR, 30) }
+                java.security.KeyPairGenerator.getInstance("RSA", "AndroidKeyStore").apply {
+                    initialize(android.security.KeyPairGeneratorSpec.Builder(context)
+                        .setAlias(rsaAlias).setSubject(javax.security.auth.x500.X500Principal("CN=HongguoTV"))
+                        .setSerialNumber(java.math.BigInteger.ONE).setStartDate(start.time).setEndDate(end.time).build())
+                }.generateKeyPair()
+            }
         }
-        val cipher = Cipher.getInstance("RSA/ECB/PKCS1Padding")
+        val cipher = storageStep(StorageStage.CIPHER_INIT) { Cipher.getInstance("RSA/ECB/PKCS1Padding") }
         if (wrapped != null) {
-            cipher.init(Cipher.DECRYPT_MODE, store.getKey(rsaAlias, null))
+            val privateKey = store.getKey(rsaAlias, null)
+            storageStep(StorageStage.CIPHER_INIT) { cipher.init(Cipher.DECRYPT_MODE, privateKey) }
             return javax.crypto.spec.SecretKeySpec(cipher.doFinal(Base64.decode(wrapped, Base64.NO_WRAP)), "AES")
         }
-        val key = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
-        cipher.init(Cipher.ENCRYPT_MODE, store.getCertificate(rsaAlias).publicKey)
-        check(prefs.edit().putString("wrapped_key", Base64.encodeToString(cipher.doFinal(key.encoded), Base64.NO_WRAP)).commit())
+        val key = storageStep(StorageStage.KEY_GENERATION) {
+            KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
+        }
+        val publicKey = store.getCertificate(rsaAlias).publicKey
+        storageStep(StorageStage.CIPHER_INIT) { cipher.init(Cipher.ENCRYPT_MODE, publicKey) }
+        val encoded = storageStep(StorageStage.ENCRYPT) {
+            Base64.encodeToString(cipher.doFinal(key.encoded), Base64.NO_WRAP)
+        }
+        storageStep(StorageStage.WRITE) {
+            check(prefs.edit().putString("wrapped_key", encoded).commit())
+        }
         return key
     }
 
@@ -67,19 +78,21 @@ private class AccountStore(private val context: Context) {
         (store.getKey(alias, null) as? SecretKey)?.let {
             return it
         }
-        return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
-            .apply {
-                init(
-                    KeyGenParameterSpec.Builder(
-                            alias,
-                            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
-                        )
-                        .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-                        .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-                        .build()
-                )
-            }
-            .generateKey()
+        return storageStep(StorageStage.KEY_GENERATION) {
+            KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+                .apply {
+                    init(
+                        KeyGenParameterSpec.Builder(
+                                alias,
+                                KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
+                            )
+                            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                            .build()
+                    )
+                }
+                .generateKey()
+        }
     }
 
     private fun usesLegacyKey() = android.os.Build.VERSION.SDK_INT < 23 || prefs.contains("wrapped_key")
@@ -91,9 +104,13 @@ private class AccountStore(private val context: Context) {
     }
 
     fun save(credentials: AccountCredentials) {
-        val raw = AccountCipher.encrypt(credentials.toJson().toByteArray(Charsets.UTF_8), key(), usesLegacyKey())
-        check(prefs.edit().putString("session", Base64.encodeToString(raw, Base64.NO_WRAP)).commit()) {
-            "保存登录态失败"
+        val key = storageStep(StorageStage.KEY_LOOKUP) { key() }
+        val legacy = storageStep(StorageStage.KEY_LOOKUP) { usesLegacyKey() }
+        val raw = storageStep(StorageStage.ENCRYPT) {
+            AccountCipher.encrypt(credentials.toJson().toByteArray(Charsets.UTF_8), key, legacy)
+        }
+        storageStep(StorageStage.WRITE) {
+            check(prefs.edit().putString("session", Base64.encodeToString(raw, Base64.NO_WRAP)).commit())
         }
     }
 
@@ -146,6 +163,7 @@ class AccountController(private val activity: Activity, private val play: (Cloud
     @Volatile private var closed = false
     private var accountRestored = false
     private var accountRestoreFailed = false
+    private var temporaryLogin = false
     private var credentials: AccountCredentials? = null
     private var profile: CloudProfile? = null
     private var history = emptyList<CloudProgress>()
@@ -183,7 +201,8 @@ class AccountController(private val activity: Activity, private val play: (Cloud
         get() = credentials != null
 
     val accountLabel
-        get() = profile?.nickname ?: if (signedIn) "红果账号" else "未登录"
+        get() = (profile?.nickname ?: if (signedIn) "红果账号" else "未登录") +
+            if (temporaryLogin) "（临时）" else ""
 
     val historyStatus
         get() = status
@@ -461,13 +480,13 @@ class AccountController(private val activity: Activity, private val play: (Cloud
         val signed = credentials != null
         val choices =
             if (signed) arrayOf("云端继续观看（最近 50 部）", "刷新账号和云端记录", "退出红果账号")
-            else arrayOf("使用红果 App 扫码登录", "手机号 + 验证码登录")
+            else arrayOf("使用红果 App 扫码登录", "手机号 + 验证码登录", "临时扫码登录（不保存登录态）")
         showDialog(
             AlertDialog.Builder(activity)
-                .setTitle(profile?.let { "红果账号 · ${it.nickname}" } ?: "红果账号（测试功能）")
+                .setTitle(profile?.let { "红果账号 · $accountLabel" } ?: "红果账号（测试功能）")
                 .setItems(choices) { _, index ->
                     if (!signed) {
-                        if (index == 0) qrLogin() else phone()
+                        if (index == 1) phone() else qrLogin(temporary = index == 2)
                     } else
                         when (index) {
                             0 -> showHistory()
@@ -883,6 +902,11 @@ class AccountController(private val activity: Activity, private val play: (Cloud
     }
 
     private fun acceptAccount(next: AccountCredentials, account: CloudProfile, showResult: Boolean = true) {
+        finishLogin(next, account, showResult, temporary = false)
+    }
+
+    private fun finishLogin(next: AccountCredentials, account: CloudProfile, showResult: Boolean, temporary: Boolean) {
+        temporaryLogin = temporary
         accountRestored = true
         accountRestoreFailed = false
         credentials = next
@@ -902,7 +926,7 @@ class AccountController(private val activity: Activity, private val play: (Cloud
         pending = null
         draining = false
         changed()
-        toast("已登录 ${account.nickname}")
+        toast("已登录 $accountLabel")
         refresh(showResult)
     }
 
@@ -914,11 +938,35 @@ class AccountController(private val activity: Activity, private val play: (Cloud
         task(
             { validateAccount(web).also { store.save(it.first) } },
             { acceptAccount(it.first, it.second, false) },
-            { status = "账户同步失败，请重新登录"; changed() },
+            { failure ->
+                status = if (failure is AccountStorageFailure) safeError(failure) else "账户同步失败，请重新登录"
+                changed()
+            },
         )
     }
 
-    private fun qrLogin() {
+    internal fun showSaveFailure(
+        account: Pair<AccountCredentials, CloudProfile>,
+        failure: Throwable,
+    ) {
+        val token = generation
+        val builder = AlertDialog.Builder(activity).setTitle("登录状态保存失败")
+        // A failed commit can still change SharedPreferences in memory. Never reuse that session.
+        if (failure is AccountStorageFailure && failure.stage != StorageStage.WRITE) {
+            builder.setMessage("${failure.message}\n\n可仅本次登录。登录凭据不写入磁盘，退出账号或应用进程结束后失效。")
+                .setPositiveButton("仅本次登录") { _, _ ->
+                    if (!closed && !busy && token == generation)
+                        finishLogin(account.first, account.second, showResult = true, temporary = true)
+                }
+        } else {
+            builder.setMessage(failure.message.takeIf { failure is AccountStorageFailure } ?: "无法保存登录状态")
+        }
+        showDialog(builder.setNeutralButton("重新扫码") { _, _ -> qrLogin() }
+            .setNegativeButton("返回账号页") { _, _ -> show() })
+        dialog?.setOnDismissListener { if (dialog === it) dialog = null }
+    }
+
+    private fun qrLogin(temporary: Boolean = false) {
         val login = WebLogin(http)
         task(
             { login.qr() },
@@ -956,7 +1004,7 @@ class AccountController(private val activity: Activity, private val play: (Cloud
                     }
                 showDialog(
                     AlertDialog.Builder(activity)
-                        .setTitle("红果官方扫码登录")
+                        .setTitle(if (temporary) "临时扫码登录 · 进程结束后失效" else "红果官方扫码登录")
                         .setView(panel)
                         .setNegativeButton("取消", null)
                 )
@@ -993,7 +1041,7 @@ class AccountController(private val activity: Activity, private val play: (Cloud
                             AlertDialog.Builder(activity)
                                 .setTitle("二维码已过期")
                                 .setMessage("请刷新二维码，再用手机红果 App 扫码确认。")
-                                .setPositiveButton("刷新二维码") { _, _ -> qrLogin() }
+                                .setPositiveButton("刷新二维码") { _, _ -> qrLogin(temporary) }
                                 .setNegativeButton("取消", null)
                         )
                         return
@@ -1008,6 +1056,10 @@ class AccountController(private val activity: Activity, private val play: (Cloud
                                 .onSuccess { account ->
                                     if (account != null) {
                                         closeQr()
+                                        if (temporary) {
+                                            finishLogin(account.first, account.second, showResult = true, temporary = true)
+                                            return@onSuccess
+                                        }
                                         status = "扫码已确认，正在保存登录状态"
                                         task(
                                             {
@@ -1015,19 +1067,7 @@ class AccountController(private val activity: Activity, private val play: (Cloud
                                                 account
                                             },
                                             { acceptAccount(it.first, it.second) },
-                                            { failure ->
-                                                showDialog(
-                                                    AlertDialog.Builder(activity)
-                                                        .setTitle("登录状态保存失败")
-                                                        .setMessage(safeError(failure))
-                                                        .setPositiveButton("重新扫码") { _, _ ->
-                                                            qrLogin()
-                                                        }
-                                                        .setNegativeButton("返回账号页") { _, _ ->
-                                                            show()
-                                                        }
-                                                )
-                                            },
+                                            { failure -> showSaveFailure(account, failure) },
                                         )
                                     } else main.postDelayed({ poll() }, 2000)
                                 }
@@ -1038,7 +1078,7 @@ class AccountController(private val activity: Activity, private val play: (Cloud
                                         AlertDialog.Builder(activity)
                                             .setTitle("扫码登录未完成")
                                             .setMessage(status)
-                                            .setPositiveButton("重新扫码") { _, _ -> qrLogin() }
+                                            .setPositiveButton("重新扫码") { _, _ -> qrLogin(temporary) }
                                             .setNegativeButton("返回账号页") { _, _ -> show() }
                                     )
                                 }
@@ -1135,6 +1175,7 @@ class AccountController(private val activity: Activity, private val play: (Cloud
         accountRestoreFailed = false
         generation++
         busy = false
+        temporaryLogin = false
         credentials = null
         profile = null
         history = emptyList()
@@ -1203,11 +1244,15 @@ class AccountController(private val activity: Activity, private val play: (Cloud
     fun destroy() {
         val account = credentials
         val final = lastProgress
+        credentials = null
+        profile = null
+        temporaryLogin = false
+        dialog?.dismiss()
+        dialog = null
         onHistoryChanged = null
         closed = true
         generation++
         pending = null
-        dialog?.dismiss()
         http.dispatcher.cancelAll()
         worker.execute {
             if (account != null && final != null)
