@@ -42,9 +42,25 @@ class AccountKeysTest {
         assertSame(key, AccountKeys({ saved }, { fail() }, { fail() }).existing())
     }
 
+    @Test fun providerCanFailAfterImportingTheKey() {
+        var saved: SecretKey? = null
+        val keys = AccountKeys({ saved }, { throw ProviderException() }, {
+            saved = key
+            throw java.security.KeyStoreException()
+        })
+        assertSame(key, keys.forSave())
+    }
+
+    @Test fun lookupErrorAfterImportDoesNotPermitChangingStorageMode() {
+        var imported = false
+        val keys = AccountKeys({ if (imported) throw ProviderException() else null },
+            { throw ProviderException() }, { imported = true; throw java.security.KeyStoreException() })
+        assertThrows(ProviderException::class.java) { keys.forSave() }
+    }
+
     @Test fun failedImportCannotReturnAnInMemoryKeyOrLeakMessages() {
         val keys = AccountKeys({ null }, { throw ProviderException("secret") }, { error("secret") })
-        val error = assertThrows(IllegalStateException::class.java) { keys.forSave() }
+        val error = assertThrows(AesProvisionFailure::class.java) { keys.forSave() }
         assertFalse(error.message!!.contains("secret"))
         assertNull(error.cause)
         assertThrows(IllegalStateException::class.java) {
