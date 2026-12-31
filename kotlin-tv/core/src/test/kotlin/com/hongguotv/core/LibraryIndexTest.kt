@@ -21,6 +21,22 @@ class LibraryIndexTest {
             setOf("4"),
         )
 
+    @Test fun incrementalUpdatesKeepSnapshotsAndIndexConsistent() {
+        val index = LibraryIndex(data())
+        val snapshot = index.history()
+        val newest = progress(200, 1234, 201)
+        index.save(newest)
+        assertEquals(100L, snapshot.first().position)
+        assertEquals(newest, index.progress("200"))
+        index.save(progress(90, 777, 201))
+        assertEquals("90", index.history().first().series.id)
+        index.save(progress(201, 1000, 0))
+        assertNull(index.progress("1"))
+        assertEquals(200, index.history().size)
+        assertEquals("201", index.history().last().series.id)
+        index.history().forEach { assertEquals(it, index.progress(it.series.id)) }
+    }
+
     @Test
     fun `legacy keys round trip without dropping metadata or settings`() {
         val original = data()

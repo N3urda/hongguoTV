@@ -77,3 +77,13 @@ adb shell am instrument -w -e suite rust \
 [第三方声明](NOTICE.md) · [GPL-3.0](LICENSE) · [原功能分支验证](UPSTREAM_SYNC.md)
 
 默认构建不带 FFmpeg；添加 `-PlegacyAudio=true` 构建 Android 5 兼容版。四种正式 APK（Android 5 通用、Android 6+ ARM32、ARM64 和通用） 与更新迁移见 [发布说明](AUTO_UPDATES.md)。
+
+### 本地性能回归
+
+在已安装电视调试包及其 androidTest 包的设备执行以下命令。使用合成的 500 部收藏、200 条历史、60 个候选和 12 个关键词，不访问账号或改动本机记录。
+
+```sh
+adb shell am instrument -w -e suite performance com.hongguotv.nativeapp.debug.test/com.hongguotv.nativeapp.LivePlaybackInstrumentation
+```
+
+比较同设备、同构建模式下预热后的中位数与 P95。rank 为固定候选页排序，save 为内存历史索引更新，counts 为 500 条集数解析。它们不包括网络、磁盘提交或解码，不代表实际播放帧率。

@@ -23,6 +23,29 @@ import org.robolectric.shadows.ShadowLooper
 @Config(sdk = [21, 23, 26], qualifiers = "w960dp-h540dp-land-mdpi")
 @LooperMode(LooperMode.Mode.PAUSED)
 class HomeFeedScreenTest {
+    @Test fun captureLibraryOnUiThreadButRankOnWorker() {
+        val controller = Robolectric.buildActivity(Activity::class.java).setup()
+        val activity = controller.get()
+        val state = DramaFeedState()
+        val ui = Thread.currentThread()
+        val screen = HomeFeedScreen(activity, state, listOf(TextView(activity)), {}, { _, _ -> },
+            { "收藏" }, Backend(10), Playback(activity, prefetchEnabled = false),
+            createRanker = {
+                check(Thread.currentThread() === ui) { "Expected UI thread" }
+                val rank: (CatalogPage) -> CatalogPage = { page ->
+                    check(Thread.currentThread() !== ui)
+                    page.copy(items = page.items.reversed())
+                }
+                rank
+            })
+        try {
+            activity.setContentView(screen)
+            screen.start(true, false)
+            pump(screen)
+            assertEquals("10", state.current?.id)
+        } finally { screen.close(); controller.pause().stop().destroy() }
+    }
+
     @Test fun softwareOverloadRefreshesTheFeedSourceAndKeepsPositionWithoutOverridingPause() {
         var reductions = 0
         TrialRecoveryFixture(softwareReduction = { ++reductions == 1 }) { _, _ -> null }.use { f ->

@@ -53,6 +53,36 @@ class ViewingTest {
         assertEquals(listOf(c, a, b), load().ranker(emptyList(), listOf(mark(0, false)), emptySet(), emptySet())(page).items)
     }
 
+    @Test fun cacheRefreshesWhenMetadataChangesAndMixedCaseBlocksStillWork() {
+        val data = load()
+        data.change { put("词:AI剧", true) }
+        val rank = data.ranker(listOf(c), emptyList(), emptySet(), emptySet())
+        val original = CatalogPage(listOf(b, a), true)
+        assertEquals(a, rank(original).items.first())
+        val updated = a.copy(tags = "推理")
+        assertEquals(listOf(b, updated), rank(original.copy(items = listOf(b, updated, c.copy(title = "ai剧")))).items)
+        data.trimCache()
+        assertEquals(a, rank(original).items.first())
+    }
+
+    @Test fun largeTrackingListBindsOnlyVisibleRowsAndReusesViews() {
+        val controller = org.robolectric.Robolectric.buildActivity(android.app.Activity::class.java).setup()
+        val activity = controller.get()
+        val tools = TvTools(activity)
+        var bound = 0
+        try {
+            tools.chooseTracked("追剧", 500, android.view.View(activity), { bound++; "第$it 部" }, {}, {})
+            val dialog = org.robolectric.shadows.ShadowDialog.getLatestDialog() as android.app.AlertDialog
+            val list = dialog.listView
+            val adapter = list.adapter
+            assertEquals(500, adapter.count)
+            val row = adapter.getView(0, null, list)
+            assertSame(row, adapter.getView(499, row, list))
+            assertEquals("第499 部", (row as android.widget.TextView).text.toString())
+            assertTrue(bound < 100)
+        } finally { tools.destroy(); controller.pause().stop().destroy() }
+    }
+
     @Test fun filtersApplyTogetherAndPreservePagination() {
         val data = load()
         data.change { put("词:古装", true); put("演员:演员甲", JSONObject().put("c", true)) }

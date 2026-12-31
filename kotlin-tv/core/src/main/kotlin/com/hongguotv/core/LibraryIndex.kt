@@ -74,12 +74,30 @@ class LibraryIndex(data: BackupData, updates: Map<String, FavoriteUpdate> = empt
         val previous = progressById[progress.series.id]
         if (previous != null && previous.copy(updatedAt = progress.updatedAt) == progress)
             return false
-        historyRows =
-            (listOf(progress) + historyRows.filterNot { it.series.id == progress.series.id })
-                .take(200)
-                .sortedByDescending { it.updatedAt }
-        progressById.clear()
-        historyRows.forEach { progressById[it.series.id] = it }
+        // Publish a fresh list for pending writes, but update the lookup index incrementally.
+        // A newly seen series always displaces the oldest row before timestamp ordering.
+        val id = progress.series.id
+        val evicted = if (previous == null && historyRows.size >= 200) historyRows.last() else null
+        val rows = ArrayList<BackupProgress>(200)
+        if (previous === historyRows.firstOrNull() && previous != null &&
+            progress.updatedAt >= previous.updatedAt) {
+            rows.addAll(historyRows)
+            rows[0] = progress
+        } else {
+            var inserted = false
+            for (row in historyRows) {
+                if (row === previous || row === evicted) continue
+                if (!inserted && row.updatedAt <= progress.updatedAt) {
+                    rows.add(progress)
+                    inserted = true
+                }
+                rows.add(row)
+            }
+            if (!inserted) rows.add(progress)
+        }
+        historyRows = rows
+        if (evicted != null) progressById.remove(evicted.series.id)
+        progressById[id] = progress
         return true
     }
 

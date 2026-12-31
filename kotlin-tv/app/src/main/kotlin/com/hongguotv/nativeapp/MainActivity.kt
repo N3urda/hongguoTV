@@ -1456,16 +1456,17 @@ class MainActivity : Activity() {
         if (direction > 0 && screen == "player" && playbackReady && currentPosition() in 1L..3999L)
             detail?.series?.let { library.insights.signal(it, "skip") }
         val rank = library.insights.ranker(library)
-        val localHistory = library.history().associateBy { it.series.id }
+        val localHistory = library.history()
         val accountScope = cloudAccount.historyScope
-        val remoteHistory = cloudAccount.historyRows().associateBy { it.series.id }
+        val remoteHistory = cloudAccount.historyRows()
         work(
             {
                 val selection = feed.select(direction, { page -> rank(repository.discover(feed.category, page = page).let { it.copy(items = it.items.shuffled()) }) }, repository::detail)
                 val item = selection.detail
                 if (item == null) PhoneFeed.Prepared(selection, null, null)
                 else {
-                    val resume = ResumePlayback.progress(item, localHistory[item.series.id], remoteHistory[item.series.id])
+                    val resume = ResumePlayback.progress(item, localHistory.firstOrNull { it.series.id == item.series.id },
+                        remoteHistory.lastOrNull { it.series.id == item.series.id })
                     val target = ResumePlayback.target(item.episodes, resume?.episodeId, resume?.position ?: 0, resume?.completed == true)
                     val stream = if (prepare) {
                         RequestScope.withDeadline(System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(10)) {
@@ -1507,7 +1508,7 @@ class MainActivity : Activity() {
                 directPlayback = true
                 detailTrail.clear()
                 detail = result
-                detailCloudProgress = remoteHistory[result.series.id]
+                detailCloudProgress = remoteHistory.lastOrNull { it.series.id == result.series.id }
                 detailCloudScope = accountScope
                 episodeIndex = target.index
                 group = episodeIndex / 20
@@ -1632,7 +1633,7 @@ class MainActivity : Activity() {
                     related = ::showHomeRelated,
                     autoNext = library.autoNext,
                     restoreProgress = library::progress,
-                    arrange = { library.insights.ranker(library)(it) },
+                    createRanker = { library.insights.ranker(library) },
                     feedback = { s, anchor -> personal().preferences(s, anchor) },
                     skip = { library.insights.signal(it, "skip") },
                     saveProgress = { progress, count, force ->
@@ -7084,6 +7085,7 @@ class MainActivity : Activity() {
         super.onTrimMemory(level)
         if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) gradualPreloader?.pause()
         if (::artwork.isInitialized) artwork.trimMemory(level)
+        if (::library.isInitialized) library.insights.trimCache()
         if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) cancelPrefetch()
     }
 

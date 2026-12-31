@@ -38,7 +38,7 @@ internal class HomeFeedScreen(
     private val saveProgress: (WatchProgress, Int, Boolean) -> Unit = { _, _, _ -> },
     private val decoderMode: (String) -> VideoDecoderMode = { VideoDecoderMode.AUTOMATIC },
     private val autoQualityDowngrade: Boolean = true,
-    private val arrange: (CatalogPage) -> CatalogPage = { it },
+    private val createRanker: () -> (CatalogPage) -> CatalogPage = { { it } },
     private val feedback: ((Series?, View) -> Unit)? = null,
     private val skip: (Series) -> Unit = {},
 ) : LinearLayout(activity), Closeable {
@@ -860,14 +860,16 @@ internal class HomeFeedScreen(
         val category = state.category
         val recommendation = state.recommendation
         val cursor = state.recommendationCursor
+        val rank = createRanker()
         request({
             if (resetSource) backend.resetRecommendations(if (recommendation) null else category)
-            if (recommendation) backend.recommendations(page, cursor)
-            else backend.categoryRecommendations(category, page, cursor)
-        }) { result ->
-            val visible = arrange(result)
-            state.append(visible, page, visible.items.isEmpty() && result.items.isNotEmpty())
-            if (visible.items.isEmpty() && result.items.isNotEmpty() && result.hasMore && filteredPages < 3) {
+            val raw = if (recommendation) backend.recommendations(page, cursor)
+                else backend.categoryRecommendations(category, page, cursor)
+            rank(raw) to raw.items.isNotEmpty()
+        }) { (visible, hadItems) ->
+            val filtered = visible.items.isEmpty() && hadItems
+            state.append(visible, page, filtered)
+            if (filtered && visible.hasMore && filteredPages < 3) {
                 loadPage(advance, filteredPages = filteredPages + 1)
                 return@request
             }
@@ -1139,22 +1141,24 @@ internal class HomeFeedScreen(
         val request = RequestScope()
         catalogScope = request
         catalogFailed = false
+        val rank = createRanker()
         catalogJob = catalogWorker.submit {
             val result = runCatching { request.run {
                 if (restart) backend.resetRecommendations(if (recommendation) null else category)
-                if (recommendation) backend.recommendations(page, cursor)
-                else backend.categoryRecommendations(category, page, cursor)
+                val raw = if (recommendation) backend.recommendations(page, cursor)
+                    else backend.categoryRecommendations(category, page, cursor)
+                rank(raw) to raw.items.isNotEmpty()
             } }
             main.post {
                 if (closed || !active || token != catalogGeneration || cursor !== state.recommendationCursor) return@post
                 catalogJob = null
                 catalogScope = null
                 val before = state.items.map { it.id }.toSet()
-                val batch = result.getOrNull()?.let(arrange)
-                if (batch != null && page == state.page + 1) state.append(batch, page, batch.items.isEmpty() && result.getOrNull()?.items?.isNotEmpty() == true)
+                val batch = result.getOrNull()?.first
+                val filtered = batch != null && batch.items.isEmpty() && result.getOrNull()?.second == true
+                if (batch != null && page == state.page + 1) state.append(batch, page, filtered)
                 val added = batch?.items?.any { it.id !in before } == true
-                if (!added && batch != null && batch.items.isEmpty() && batch.hasMore &&
-                    result.getOrNull()?.items?.isNotEmpty() == true && filteredPages < 3) {
+                if (filtered && batch?.hasMore == true && filteredPages < 3) {
                     ensureNextWorks(advanceWhenReady, filteredPages + 1)
                     return@post
                 }

@@ -3,8 +3,10 @@ package com.hongguotv.core
 
 /** A checkpoint is a resume position, never proof that all preceding episodes were watched. */
 object EpisodeSummary {
+    private val countPattern = Regex("(?:全|共|更新至)\\s*(\\d+)\\s*集")
+
     fun total(badge: String): Int =
-        Regex("(?:全|共|更新至)\\s*(\\d+)\\s*集")
+        countPattern
             .find(badge)
             ?.groupValues
             ?.get(1)

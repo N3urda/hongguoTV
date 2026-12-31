@@ -156,6 +156,34 @@ class TvTools(private val activity: Activity, private val touch: Boolean = false
         next.listView.requestFocus()
     }
 
+    /** Large tracking groups can contain hundreds of titles. Bind only visible rows. */
+    internal fun chooseTracked(title: String, size: Int, anchor: View, labelAt: (Int) -> String,
+                               onChoice: (Int) -> Unit, onBack: () -> Unit) {
+        if (size <= 12) return choose(title, List(size, labelAt), anchor, onChoice, onBack = onBack)
+        val adapter = object : BaseAdapter() {
+            override fun getCount() = size
+            override fun getItem(position: Int) = labelAt(position)
+            override fun getItemId(position: Int) = position.toLong()
+            override fun getView(position: Int, convertView: View?, parent: android.view.ViewGroup): View =
+                (convertView as? TextView ?: label("", 16f).apply {
+                    gravity = Gravity.CENTER_VERTICAL
+                    minHeight = dp(54)
+                    setPadding(dp(20), dp(8), dp(20), dp(8))
+                }).apply { text = getItem(position) }
+        }
+        val next = AlertDialog.Builder(activity).setTitle(title)
+            .setAdapter(adapter) { _, index -> onChoice(index) }
+            .setOnCancelListener { main.post { onBack() } }
+            .create()
+        open(next, anchor)
+        if (!touch) next.listView.apply {
+            // D-pad moves need one focus update, not an animated ripple on every repeat.
+            selector = TvVisual.row(activity, focused = true, selected = false)
+            isScrollbarFadingEnabled = false
+            requestFocus()
+        }
+    }
+
     fun choose(
         title: String,
         labels: List<String>,

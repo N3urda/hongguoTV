@@ -277,6 +277,8 @@ class Library(context: Context) {
 
     fun hidden() = state().hidden()
 
+    internal fun updateSnapshot() = state().updates()
+
     fun favoriteUpdate(id: String) = state().favoriteUpdate(id)
 
     fun updatedFavorites() = state().updatedFavorites()
@@ -296,7 +298,7 @@ class Library(context: Context) {
         if (state().save(progress)) {
             if (previous != null && previous.episodeId != progress.episodeId) insights.save(previous)
             insights.save(progress)
-            insights.retain(history().mapTo(hashSetOf()) { it.series.id })
+            if (previous == null && history().size == 200) insights.retain(history().mapTo(hashSetOf()) { it.series.id })
             persist("progress")
         }
     }

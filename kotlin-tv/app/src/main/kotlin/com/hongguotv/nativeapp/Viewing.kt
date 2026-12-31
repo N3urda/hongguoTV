@@ -15,6 +15,7 @@ internal class Viewing(private val write: (String, () -> Any?) -> Unit) {
     private val observed = mutableMapOf<String, Pair<Long, Int>>()
     private val seasons = mutableSetOf<String>()
     private val prefix = "episodeMarks."
+    private var rulesJson = "{}"
     var rules = JSONObject()
         private set
 
@@ -29,6 +30,7 @@ internal class Viewing(private val write: (String, () -> Any?) -> Unit) {
             }
         }
         rules = runCatching { JSONObject(values["feedRules"] as String) }.getOrDefault(JSONObject())
+        rulesJson = rules.toString()
         seasons.addAll((values["nextSeasons"] as? Set<*>)?.filterIsInstance<String>().orEmpty())
         runCatching {
             val rows = JSONObject(values["observedEpisodes"] as String)
@@ -68,24 +70,42 @@ internal class Viewing(private val write: (String, () -> Any?) -> Unit) {
         write("nextSeasons") { snapshot }
     }
 
-    private fun day(now: Long) = Calendar.getInstance().apply { timeInMillis = now }.run {
-        get(Calendar.YEAR) * 1000 + get(Calendar.DAY_OF_YEAR)
+    private fun day(now: Long): LongRange {
+        val calendar = Calendar.getInstance().apply {
+            timeInMillis = now
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        val start = calendar.timeInMillis
+        calendar.add(Calendar.DAY_OF_MONTH, 1)
+        return start until calendar.timeInMillis
     }
 
-    fun added(id: String, now: Long) = observed[id]?.takeIf { day(it.first) == day(now) }?.second ?: 0
+    fun additions(now: Long): Map<String, Int> {
+        if (observed.isEmpty()) return emptyMap()
+        val today = day(now)
+        return observed.filterValues { it.first in today }.mapValues { it.value.second }
+    }
+
+    fun added(id: String, now: Long) = observed[id]?.takeIf { it.first in day(now) }?.second ?: 0
 
     fun observe(id: String, delta: Int, now: Long) {
         if (delta <= 0) return
-        observed[id] = now to (added(id, now) + delta)
-        observed.keys.removeAll { added(it, now) == 0 }
+        val today = day(now)
+        observed.keys.removeAll { observed.getValue(it).first !in today }
+        observed[id] = now to ((observed[id]?.second ?: 0) + delta)
         val snapshot = observed.toMap()
         write("observedEpisodes") {
             JSONObject().apply { snapshot.forEach { (k, v) -> put(k, JSONArray().put(v.first).put(v.second)) } }.toString()
         }
     }
 
-    fun caughtUp(id: String, total: Int): Boolean {
-        val rows = marks[id] ?: return false
+    fun caughtUp(id: String, total: Int) = complete(marks[id], total)
+
+    private fun complete(rows: Map<String, EpisodeMark>?, total: Int): Boolean {
+        if (rows == null) return false
         if (total !in 1..rows.size) return false
         val done = rows.values.filter { it.finished }.mapTo(hashSetOf()) { it.index }
         return (0 until total).all { it in done }
@@ -94,6 +114,7 @@ internal class Viewing(private val write: (String, () -> Any?) -> Unit) {
     fun change(action: JSONObject.() -> Unit) {
         rules.action()
         val snapshot = rules.toString()
+        rulesJson = snapshot
         write("feedRules") { snapshot }
     }
 
@@ -117,20 +138,52 @@ internal class Viewing(private val write: (String, () -> Any?) -> Unit) {
         else -> "等待下一季"
     }
 
+    // Capture only immutable lists/maps on the UI thread. Phone swipes within a loaded
+    // page never need to build a ranking model. Workers never access the live library.
     fun ranker(library: Library): (CatalogPage) -> CatalogPage {
         val snapshot = library.snapshot()
-        val finished = snapshot.watched + snapshot.history.map { it.series }.filter { library.finished(it) }.map { it.id }
-        return ranker(snapshot.favorites, snapshot.history, snapshot.hidden, finished)
+        val updates = library.updateSnapshot()
+        val episodes = marks.toMap()
+        val json = rulesJson
+        val rank by lazy {
+            val finished = snapshot.watched.toMutableSet()
+            for (progress in snapshot.history) {
+                val series = progress.series
+                val id = series.id
+                val rows = episodes[id] ?: continue
+                if ("全" !in series.badge) continue
+                val total = maxOf(EpisodeSummary.total(series.badge), updates[id]?.total ?: 0)
+                if (complete(rows, total)) finished.add(id)
+            }
+            buildRanker(snapshot.favorites, snapshot.history, snapshot.hidden, finished, JSONObject(json))
+        }
+        return { rank(it) }
     }
 
-    fun ranker(favorites: List<Series>, history: List<WatchProgress>, hidden: Set<String>, finished: Set<String>): (CatalogPage) -> CatalogPage {
-        val rules = JSONObject(this.rules.toString())
+    fun ranker(favorites: List<Series>, history: List<WatchProgress>, hidden: Set<String>, finished: Set<String>) =
+        buildRanker(favorites, history, hidden, finished, JSONObject(rulesJson))
+
+    private val topicCache = object : LinkedHashMap<String, Pair<Series, Set<String>>>(128, .75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Pair<Series, Set<String>>>) = size > 768
+    }
+
+    fun trimCache() = synchronized(topicCache) { topicCache.clear() }
+
+    private fun cachedTopics(s: Series): Set<String> {
+        synchronized(topicCache) { topicCache[s.id]?.let { if (it.first == s) return it.second } }
+        val result = topics(s)
+        synchronized(topicCache) { topicCache[s.id] = s to result }
+        return result
+    }
+
+    private fun buildRanker(favorites: List<Series>, history: List<WatchProgress>, hidden: Set<String>,
+                            finished: Set<String>, rules: JSONObject): (CatalogPage) -> CatalogPage {
         val weights = mutableMapOf<String, Int>()
         fun vote(tags: Collection<String>, value: Int) {
             tags.forEach { weights[it] = (weights[it] ?: 0) + value }
         }
-        favorites.forEach { vote(topics(it), 3) }
-        history.take(60).forEach { if (it.completed || it.position >= 30000) vote(topics(it.series), 1) }
+        favorites.forEach { vote(cachedTopics(it), 3) }
+        history.take(60).forEach { if (it.completed || it.position >= 30000) vote(cachedTopics(it.series), 1) }
         for ((key, value) in listOf("skip" to -1, "less" to -5)) {
             val group = rules.optJSONObject(key) ?: continue
             group.keys().forEach { id ->
@@ -139,24 +192,37 @@ internal class Viewing(private val write: (String, () -> Any?) -> Unit) {
             }
         }
         val prefer = rules.optString("prefer")
-        val blocks = rules.keys().asSequence().filter { it.startsWith("词:") || it.startsWith("演员:") }.toList()
-        fun metadata(s: Series) = "${s.title} ${s.tags} ${s.description}"
-        return { page ->
-            val filtered = page.items.filterNot { s ->
-                s.id in hidden || rules.has("剧:" + s.id) ||
-                    (rules.optBoolean("hideFinished", true) && s.id in finished) ||
-                    blocks.any { metadata(s).contains(it.substringAfter(':'), true) || rules.optJSONObject(it)?.has(s.id) == true }
+        val blockedIds = hashSetOf<String>()
+        val words = mutableListOf<String>()
+        rules.keys().forEach { key ->
+            when {
+                key.startsWith("剧:") -> blockedIds.add(key.substringAfter(':'))
+                key.startsWith("词:") || key.startsWith("演员:") -> {
+                    words.add(key.substringAfter(':'))
+                    rules.optJSONObject(key)?.keys()?.forEach { blockedIds.add(it) }
+                }
             }
-            page.copy(items = filtered.sortedByDescending { s ->
-                topics(s).sumOf { weights[it] ?: 0 } +
-                    (if (prefer.isNotEmpty() && metadata(s).contains(prefer, true)) 8 else 0) -
-                    (if (rules.optJSONObject("less")?.has(s.id) == true) 20 else 0) -
-                    (if (rules.optJSONObject("skip")?.has(s.id) == true) 3 else 0)
-            })
+        }
+        // Most blocked words are Chinese. Avoid a character-by-character case fold for those.
+        val (folded, exact) = words.partition { word -> word.any { it.lowercaseChar() != it.uppercaseChar() } }
+        val hideFinished = rules.optBoolean("hideFinished", true)
+        val less = rules.optJSONObject("less")
+        val skip = rules.optJSONObject("skip")
+        return { page ->
+            // Compute each score once. Stable sort preserves source order for ties.
+            val scored = page.items.mapNotNull { s ->
+                if (s.id in hidden || s.id in blockedIds || (hideFinished && s.id in finished)) return@mapNotNull null
+                val text = if (words.isEmpty() && prefer.isEmpty()) "" else "${s.title} ${s.tags} ${s.description}"
+                if (exact.any { text.contains(it) } || folded.any { text.contains(it, true) }) return@mapNotNull null
+                val score = (if (weights.isEmpty()) 0 else cachedTopics(s).sumOf { weights[it] ?: 0 }) +
+                    (if (prefer.isNotEmpty() && text.contains(prefer, true)) 8 else 0) -
+                    (if (less?.has(s.id) == true) 20 else 0) -
+                    (if (skip?.has(s.id) == true) 3 else 0)
+                s to score
+            }
+            page.copy(items = scored.sortedByDescending { it.second }.map { it.first })
         }
     }
 }
 
 internal fun Library.total(s: Series) = maxOf(EpisodeSummary.total(s.badge), favoriteUpdate(s.id)?.total ?: 0)
-internal fun Library.finished(s: Series) = watched(s.id) ||
-    (s.badge.contains("全") && insights.caughtUp(s.id, total(s)))

@@ -14,19 +14,20 @@ internal class PersonalTools(
     private val data get() = library.insights
 
     fun tracking(anchor: View, open: (Series) -> Unit) {
-        val now = System.currentTimeMillis()
+        val additions = data.additions(System.currentTimeMillis())
         val rows = (library.history().map { it.series } + library.favorites()).distinctBy { it.id }
         val groups = listOf("正在追", "今日更新", "等待更新", "等待下一季", "尚未开始", "已追完")
         val buckets = groups.map { mutableListOf<Series>() }
         rows.forEach { s ->
             val p = library.progress(s.id)
-            val total = library.total(s)
-            if (data.added(s.id, now) > 0 && library.favorite(s.id)) buckets[1].add(s)
+            val total = if (p == null) 0 else library.total(s)
+            val caughtUp = p != null && data.caughtUp(s.id, total)
+            if (s.id in additions && library.favorite(s.id)) buckets[1].add(s)
             val index = when {
                 data.season(s.id) -> 3
-                library.finished(s) -> 5
+                library.watched(s.id) || (caughtUp && "全" in s.badge) -> 5
                 p == null -> 4
-                data.caughtUp(s.id, total) || (total > 0 && p.completed && p.episodeIndex + 1 == total) -> 2
+                caughtUp || (total > 0 && p.completed && p.episodeIndex + 1 == total) -> 2
                 else -> 0
             }
             buckets[index].add(s)
@@ -38,15 +39,16 @@ internal class PersonalTools(
                 3 -> "长按剧集卡片，选择「等待下一季」"
                 else -> "暂无剧集"
             }, anchor)
-            else ui.choose(groups[i], items.map { s ->
+            else ui.chooseTracked(groups[i], items.size, anchor, { index ->
+                val s = items[index]
                 val p = library.progress(s.id)
                 val note = when {
-                    i == 1 -> "今日检测到新增 ${data.added(s.id, now)} 集"
+                    i == 1 -> "今日检测到新增 ${additions[s.id]} 集"
                     p == null -> library.favoriteLabel(s.id)
                     else -> "第 ${p.episodeIndex + 1} 集" + if (p.completed) " 已看" else " 续看"
                 }
                 "${s.title}  ·  $note"
-            }, anchor, { open(items[it]) }, onBack = { tracking(anchor, open) })
+            }, { open(items[it]) }, onBack = { tracking(anchor, open) })
         })
     }
 

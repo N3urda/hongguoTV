@@ -324,6 +324,11 @@ class LivePlaybackInstrumentation : Instrumentation() {
         var activity: MainActivity? = null
         try {
             check(targetContext.packageName.endsWith(".debug")) { "Use isolated debug app" }
+            if (suite == "performance") {
+                result.putString("stream", LibraryPerformance.run())
+                finish(Activity.RESULT_OK, result)
+                return
+            }
             if (suite in setOf("provider-rollback", "provider-stage", "provider-resolve", "provider-play", "provider-download")) {
                 if (suite == "provider-download") checkProviderDownload() else checkProvider()
                 result.putString("stream", "PASS: $suite on Android API ${Build.VERSION.SDK_INT} (${Build.SUPPORTED_ABIS.first()})\n")
