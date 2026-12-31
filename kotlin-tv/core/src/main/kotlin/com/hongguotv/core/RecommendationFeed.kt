@@ -529,6 +529,11 @@ class RecommendationFeed(
                                     .takeIf { it > 0 }
                                     ?.let { "共 $it 集" }
                                     .orEmpty(),
+                                tags = (row.optJSONArray("tags") ?: row.optJSONArray("category_list"))?.let { tags ->
+                                    (0 until minOf(tags.length(), 5)).joinToString(" · ") {
+                                        tags.optJSONObject(it)?.str("name") ?: tags.optString(it)
+                                    }
+                                }.orEmpty(),
                             )
                     }
                     .distinctBy { it.id }

@@ -3,6 +3,7 @@ package com.hongguotv.core
 
 import java.io.File
 import java.io.IOException
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.CookieJar
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -44,6 +45,8 @@ object NativePlaybackProvider {
     fun stage(artifact: ByteArray): Long =
         directory?.let { RustPlaybackCore.stageProvider(it, artifact) } ?: -1
 
+    private val failures = RuleFailures()
+
     internal fun ladder(
         id: String,
         profile: PlaybackDeviceSession.Profile,
@@ -54,6 +57,7 @@ object NativePlaybackProvider {
         val root = directory ?: return null
         val revision = RustPlaybackCore.providerAcquire(root)
         if (revision <= 0) return null
+        var pending: ((Boolean) -> Unit)? = null
         try {
             val input = JSONObject()
                 .put("episode", id)
@@ -80,7 +84,11 @@ object NativePlaybackProvider {
                 when (result.getString("action")) {
                     "ready" -> {
                         if (!primaryEmpty) profile.recordPlayablePrimaryModel()
-                        return renditions(result)
+                        val ladder = renditions(result)
+                        if (ladder.renditions.isEmpty()) throw org.json.JSONException("empty ready result")
+                        failures.valid(revision)
+                        pending?.invoke(true)
+                        return ladder
                     }
                     "failed" -> throw failure(result.getJSONObject("error"), primaryEmpty && sent > 1)
                     "request" -> {
@@ -89,6 +97,8 @@ object NativePlaybackProvider {
                             throw IOException("取流插件已达到请求上限，再次播放时将使用备用版本")
                         }
                         val request = result.getJSONObject("request")
+                        pending?.invoke(false)
+                        pending = profile.routes.metrics.begin(request.getString("url").toHttpUrlOrNull()?.host.orEmpty(), id)
                         val bytes = execute(transport, request)
                         if (sent == 0 && bytes.all { it == 32.toByte() || it.toInt() in 9..13 }) {
                             primaryEmpty = true
@@ -101,9 +111,22 @@ object NativePlaybackProvider {
                             .put("retry_after", false)
                             .put("body", bytes.base64()))
                     }
+                    else -> throw org.json.JSONException("unknown action")
                 }
             }
             error("Invalid provider decision")
+        } catch (invalid: org.json.JSONException) {
+            RequestScope.ensureActive()
+            if (!speculative && failures.malformed(revision, id) &&
+                status()?.let { it.active == revision && it.selected == null } == true) {
+                RustPlaybackCore.rejectProvider(root, revision)
+                throw IOException("连续多集规则输出异常，已停用该版本，请重试", invalid)
+            }
+            throw IOException("取流规则输出异常", invalid)
+        } catch (failure: IOException) {
+            RequestScope.ensureActive()
+            pending?.invoke(false)
+            throw failure
         } finally { RustPlaybackCore.providerRelease(root, revision) }
     }
 

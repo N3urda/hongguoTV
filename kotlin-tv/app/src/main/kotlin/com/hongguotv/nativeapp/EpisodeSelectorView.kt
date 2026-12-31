@@ -23,6 +23,7 @@ internal class EpisodeSelectorView(
     private val showJump: Boolean = true,
     columns: Int = 10,
     private val touchMode: Boolean = false,
+    private val episodeStatus: (Int) -> String? = { null },
 ) : LinearLayout(context) {
     val groupButtons = mutableListOf<TextView>()
     val episodes = mutableListOf<View>()
@@ -99,7 +100,7 @@ internal class EpisodeSelectorView(
                 val cell = button("${index + 1}" + when {
                     index == current -> "\n当前"
                     index == lastWatched -> if (lastCompleted) "\n已看" else "\n上次"
-                    else -> ""
+                    else -> episodeStatus(index)?.let { "\n$it" }.orEmpty()
                 }, index == current) { onSelect(index) }.apply {
                     tag = "episode-$index"
                     textSize = 12f

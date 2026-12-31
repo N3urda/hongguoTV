@@ -149,6 +149,7 @@ class Library(context: Context) {
         }
     fun initialTab() = viewing.initialTab()
 
+    internal val insights = Viewing { key, value -> writes.submit(mapOf(key to value)) }
     private val homes = mutableMapOf<ContentType, CatalogPage>()
     private val homeSavedAt = mutableMapOf<ContentType, Long>()
     private var loading = false
@@ -181,6 +182,7 @@ class Library(context: Context) {
                 synchronized(retiredWrites) { retiredWrites.removeAll(retired.toSet()) }
                 val values = prefs.all
                 val loaded = LibraryDisk.decode(values)
+                insights.load(values)
                 val now = System.currentTimeMillis()
                 val cached = mutableMapOf<ContentType, CatalogPage>()
                 val stamps = mutableMapOf<ContentType, Long>()
@@ -290,7 +292,13 @@ class Library(context: Context) {
     fun toggleLater(series: Series) = state().toggleLater(series).also { persist("later") }
 
     fun save(progress: WatchProgress) {
-        if (state().save(progress)) persist("progress")
+        val previous = progress(progress.series.id)
+        if (state().save(progress)) {
+            if (previous != null && previous.episodeId != progress.episodeId) insights.save(previous)
+            insights.save(progress)
+            insights.retain(history().mapTo(hashSetOf()) { it.series.id })
+            persist("progress")
+        }
     }
 
     fun setWatched(id: String, value: Boolean) {
@@ -322,16 +330,22 @@ class Library(context: Context) {
     fun removeHistory(ids: Set<String>) {
         if (ids.isEmpty()) return
         state().removeHistory(ids)
+        insights.retain(history().mapTo(hashSetOf()) { it.series.id })
         persist("progress", "watched")
     }
 
     fun clearHistory() {
         state().clearHistory()
+        insights.retain(history().mapTo(hashSetOf()) { it.series.id })
         persist("progress", "watched")
     }
 
     fun observeFavorite(id: String, count: Int, now: Long, acknowledge: Boolean = false) {
-        if (state().observeFavorite(id, count, now, acknowledge)) persist("favoriteUpdates")
+        val baseline = favoriteUpdate(id)?.total
+        if (state().observeFavorite(id, count, now, acknowledge)) {
+            if (baseline != null && baseline > 0) insights.observe(id, count - baseline, now)
+            persist("favoriteUpdates")
+        }
     }
 
     fun cachedHome(type: ContentType): CatalogPage? {

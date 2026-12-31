@@ -38,6 +38,9 @@ internal class HomeFeedScreen(
     private val saveProgress: (WatchProgress, Int, Boolean) -> Unit = { _, _, _ -> },
     private val decoderMode: (String) -> VideoDecoderMode = { VideoDecoderMode.AUTOMATIC },
     private val autoQualityDowngrade: Boolean = true,
+    private val arrange: (CatalogPage) -> CatalogPage = { it },
+    private val feedback: ((Series?, View) -> Unit)? = null,
+    private val skip: (Series) -> Unit = {},
 ) : LinearLayout(activity), Closeable {
     private val main = Handler(Looper.getMainLooper())
     private val worker = Executors.newFixedThreadPool(2)
@@ -289,6 +292,13 @@ internal class HomeFeedScreen(
             }
         }
         buttons += listOf(watchButton, favoriteButton, relatedButton)
+        if (feedback != null) buttons += button("推荐偏好") {
+            state.userPaused = true
+            playback.pause()
+            remember(force = true)
+            paintActions()
+            feedback.invoke(state.current, stage)
+        }
         buttons.forEachIndexed { index, b ->
             actions.addView(
                 b,
@@ -837,7 +847,7 @@ internal class HomeFeedScreen(
     }
 
     // 按当前推荐模式请求下一页；结果写入状态后，再加载当前作品的播放资源。
-    private fun loadPage(advance: Boolean, resetSource: Boolean = false) {
+    private fun loadPage(advance: Boolean, resetSource: Boolean = false, filteredPages: Int = 0) {
         if (!active || closed || loading) return
         if (state.page >= 100 || (!state.hasMore && state.current != null)) {
             status.visibility = View.VISIBLE
@@ -855,7 +865,12 @@ internal class HomeFeedScreen(
             if (recommendation) backend.recommendations(page, cursor)
             else backend.categoryRecommendations(category, page, cursor)
         }) { result ->
-            state.append(result, page)
+            val visible = arrange(result)
+            state.append(visible, page, visible.items.isEmpty() && result.items.isNotEmpty())
+            if (visible.items.isEmpty() && result.items.isNotEmpty() && result.hasMore && filteredPages < 3) {
+                loadPage(advance, filteredPages = filteredPages + 1)
+                return@request
+            }
             if (advance) state.move(1)
             if (state.current == null) {
                 status.text = "暂时没有可播放的作品，可切换类型或重试"
@@ -1109,7 +1124,7 @@ internal class HomeFeedScreen(
     }
 
     /** Metadata has its own lane: a paused or failed video must not empty the carousel. */
-    private fun ensureNextWorks(advance: Boolean = false) {
+    private fun ensureNextWorks(advance: Boolean = false, filteredPages: Int = 0) {
         if (!active || closed || state.current == null) return
         if (advance) { advanceWhenReady = true; catalogRetryAt = 0L }
         if (catalogJob != null || state.items.size - state.index - 1 > 5 ||
@@ -1135,9 +1150,14 @@ internal class HomeFeedScreen(
                 catalogJob = null
                 catalogScope = null
                 val before = state.items.map { it.id }.toSet()
-                val batch = result.getOrNull()
-                if (batch != null && page == state.page + 1) state.append(batch, page)
+                val batch = result.getOrNull()?.let(arrange)
+                if (batch != null && page == state.page + 1) state.append(batch, page, batch.items.isEmpty() && result.getOrNull()?.items?.isNotEmpty() == true)
                 val added = batch?.items?.any { it.id !in before } == true
+                if (!added && batch != null && batch.items.isEmpty() && batch.hasMore &&
+                    result.getOrNull()?.items?.isNotEmpty() == true && filteredPages < 3) {
+                    ensureNextWorks(advanceWhenReady, filteredPages + 1)
+                    return@post
+                }
                 if (!added) {
                     catalogFailed = true
                     catalogRetryAt = android.os.SystemClock.elapsedRealtime() + 20_000
@@ -1167,6 +1187,7 @@ internal class HomeFeedScreen(
             return
         }
         val target = state.items.getOrNull(state.index + delta) ?: return
+        if (delta > 0 && playbackReady && playback.position() in 1L..3999L) state.current?.let(skip)
         val ready = if (restoreProgress(target.id)?.let { !it.completed && (it.episodeIndex > 0 || it.position > 0) } == true) null else takeCached(target.id)
         clearCurrent(
             retain = true,

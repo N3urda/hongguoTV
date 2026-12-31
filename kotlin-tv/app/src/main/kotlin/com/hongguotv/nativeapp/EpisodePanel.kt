@@ -17,6 +17,7 @@ class EpisodePanel(
     private val lastCompleted: Boolean = false,
     private val columns: Int = 10,
     private val touchMode: Boolean = false,
+    private val episodeStatus: (Int) -> String? = { null },
 ) {
     private var group = current / 20
     private var host: LinearLayout? = null
@@ -61,6 +62,7 @@ class EpisodePanel(
             showJump = false,
             columns = columns,
             touchMode = touchMode,
+            episodeStatus = episodeStatus,
         )
         content.addView(selector)
         selector.groupButtons.forEach { it.nextFocusUpId = anchor.id }

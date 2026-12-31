@@ -1049,8 +1049,10 @@ constructor(
             val ladder = resolved ?: run {
                 usingProvider = false
                 val transport = if (!speculative && pinnedHost == null) reserveModelRouteTime(http) else http
-                MobilePlayback.ladder(id, profile.values, transport, MobilePlayback.signer, clock(),
-                    host = pinnedHost, acceptable = acceptable).also { profile.recordPlayablePrimaryModel() }
+                profile.routes.metrics.measure(pinnedHost ?: "reading.snssdk.com", id) {
+                    MobilePlayback.ladder(id, profile.values, transport, MobilePlayback.signer, clock(),
+                        host = pinnedHost, acceptable = acceptable)
+                }.also { profile.recordPlayablePrimaryModel() }
             }
             if (preferredQuality == null || ladder.renditions.any { it.quality == preferredQuality && acceptable(it) }) ladder
             else addPreferredQuality(ladder, id, profile, pinnedHost, preferredQuality, acceptable)
@@ -1223,21 +1225,26 @@ constructor(
         pinnedHost: String?,
     ): Pair<JSONObject?, String> {
         if (pinnedHost != null) {
-            return tabVideoModel(id, profile, trace, transport, strict = true, mobileV5 = true, host = pinnedHost) to pinnedHost
+            return profile.routes.metrics.measure(pinnedHost, id) {
+                tabVideoModel(id, profile, trace, transport, strict = true, mobileV5 = true, host = pinnedHost)
+            } to pinnedHost
         }
         val failures = mutableListOf<IOException>()
         fun fail(error: IOException): Nothing {
             failures.filter { it !== error }.forEach(error::addSuppressed)
             throw error
         }
-        for ((index, host) in PlayRetryPlan.hosts.withIndex()) {
+        val hosts = profile.routes.metrics.order(PlayRetryPlan.hosts.toList())
+        for ((index, host) in hosts.withIndex()) {
             RequestScope.ensureActive()
             if (System.nanoTime() >= RequestScope.deadlineAtMost(Long.MAX_VALUE)) {
                 fail(failures.firstOrNull(::modelTimedOut) ?: InterruptedIOException("deadline reached"))
             }
-            val client = if (index < PlayRetryPlan.hosts.lastIndex) reserveModelRouteTime(transport) else transport
+            val client = if (index < hosts.lastIndex) reserveModelRouteTime(transport) else transport
             val model = try {
-                tabVideoModel(id, profile, trace, client, strict = true, mobileV5 = true, host = host)
+                profile.routes.metrics.measure(host, id) {
+                    tabVideoModel(id, profile, trace, client, strict = true, mobileV5 = true, host = host)
+                }
             } catch (failure: IOException) {
                 RequestScope.ensureActive()
                 if (failure !is EmptyPlaybackResponseException && !modelTimedOut(failure)) {
@@ -1433,6 +1440,7 @@ constructor(
                         val attempt = attempts++
                         val client = transport(fresh = attempt > 0)
                         if (!route.single) postCount++
+                        val record = identity.routes.metrics.begin(route.host, id)
                         try {
                             val row = if (route.single) {
                                 singleVideoModel(id, identity, trace, client)
@@ -1460,11 +1468,13 @@ constructor(
                             current = row
                             RequestScope.ensureActive()
                             identity.offerModel(id, row, playbackModelOwner, clock())
+                            record(true)
                             identity.routes.success(route, clock())
                             if (!speculative) resetPlaybackFailures()
                             break
                         } catch (error: IOException) {
                             RequestScope.ensureActive()
+                            record(false)
                             if (error is PlaybackServiceBackoffException ||
                                 error is ContentHttpException && error.statusCode in 400..499 ||
                                 error is PlaybackModelRejectedException && error.code != 100103) throw error

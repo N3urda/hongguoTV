@@ -116,6 +116,9 @@ class PlaybackDeviceSession(
     internal fun existing(): Profile? = ready
 
     /** 未观测到结果的线路返回 null。 */
+    fun routeReport(id: String) = ready?.routes?.metrics?.report(id) ?: "暂无取流记录"
+    fun resetRoutes(clear: Boolean = true) { ready?.routes?.reset(clear) }
+
     fun routeHealthy(tag: PlaybackRouteTag): Boolean? =
         ready?.routes?.healthy(tag, System.currentTimeMillis())
 

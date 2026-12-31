@@ -105,11 +105,11 @@ class DramaFeedState {
         restoreSource()
     }
 
-    fun append(result: CatalogPage, requestedPage: Int) {
+    fun append(result: CatalogPage, requestedPage: Int, filtered: Boolean = false) {
         require(requestedPage == page + 1)
         val before = items.size
         items = (items + result.items).distinctBy { it.id }
-        hasMore = result.hasMore && items.size > before
+        hasMore = result.hasMore && (filtered || items.size > before)
         page = requestedPage
         if (items.size > 72) {
             val drop = minOf(items.size - 72, index)

@@ -42,7 +42,7 @@ internal data class PhoneFeed(
                 val result = catalogue(number + 1)
                 number++
                 fetched++
-                queue += result.items.filter { seen.add(it.id) }.shuffled()
+                queue += result.items.filter { seen.add(it.id) }
                 more = result.hasMore && number < 100
             }
             val series = queue.getOrNull(target) ?: return Selection(copy(items = queue, page = number, hasMore = more), null)

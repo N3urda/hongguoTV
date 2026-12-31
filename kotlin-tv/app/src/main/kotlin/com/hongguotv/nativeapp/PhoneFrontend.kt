@@ -56,6 +56,8 @@ internal class PhoneFrontend(
     private val settings: () -> Unit,
     private val cloud: AccountController,
     private val loadRelated: (Series, (List<RelatedWork>) -> Unit, (Throwable) -> Unit) -> Unit,
+    private val tracking: ((View) -> Unit)? = null,
+    private val preferences: ((Series?, View) -> Unit)? = null,
     private val describeReservation: (CloudReservation) -> String,
 ) {
     enum class Tab(val label: String, val glyph: Int) {
@@ -338,6 +340,8 @@ internal class PhoneFrontend(
     private fun renderLibrary(body: LinearLayout) {
         val actions = row()
         actions.addView(action("账户") { cloud.show() })
+        tracking?.let { actions.addView(action("追剧中心") { it(actions) }) }
+        preferences?.let { actions.addView(action("推荐偏好") { it(null, actions) }) }
         body.addView(actions)
         space(body, 10)
         body.addView(chips(listOf("观看历史", "收藏", "稍后看", "预约"), libraryTab) {
@@ -598,14 +602,22 @@ internal class PhoneFrontend(
         if (cloud.signedIn && !cloud.favoriteState().loaded && !cloud.favoriteState().loading) cloud.refreshFavorites()
         actions.addView(accountButton, LinearLayout.LayoutParams(0, dp(48), 1f))
         body.addView(actions)
+        preferences?.let { body.addView(lineAction("随心看推荐偏好") { it(series, body) }) }
+        body.addView(lineAction(library.insights.seasonLabel(library, series.id)) {
+            library.insights.toggleSeason(series.id)
+            if (library.insights.season(series.id) && !library.favorite(series.id) && library.progress(series.id) == null) library.toggle(series)
+            (body.findViewWithTag<TextView>("season-action")).text =
+                library.insights.seasonLabel(library, series.id)
+        }.apply { tag = "season-action" })
         space(body, 22)
         body.addView(label("选集", 20f, bold = true))
         val selected = current?.takeIf { it in detail.episodes.indices } ?: resume.index
         val episodes = column()
         val groups = episodeGroups(detail.episodes.size)
         fun render(group: Int) {
-            renderEpisodeGroup(episodes, detail.episodes.size, group, selected) { index ->
-                play(index, if (index == resume.index) resume.position else 0)
+            renderEpisodeGroup(episodes, detail.episodes.size, group, selected,
+                status = { library.insights.episode(series.id, detail.episodes[it])?.label }) { index ->
+                play(index, if (index == resume.index) resume.position else library.insights.episode(series.id, detail.episodes[index])?.position ?: 0)
             }
         }
         if (groups.size > 1) {
@@ -633,14 +645,14 @@ internal class PhoneFrontend(
         "${start + 1}–${minOf(start + episodesPerGroup, total)}"
     }
 
-    private fun renderEpisodeGroup(parent: LinearLayout, total: Int, group: Int, current: Int, select: (Int) -> Unit) {
+    private fun renderEpisodeGroup(parent: LinearLayout, total: Int, group: Int, current: Int, status: (Int) -> String? = { null }, select: (Int) -> Unit) {
         val columns = if (activity.resources.configuration.screenWidthDp < 360) 4 else 5
         parent.removeAllViews()
         val start = group * episodesPerGroup
         (start until minOf(start + episodesPerGroup, total)).chunked(columns).forEach { indices ->
             parent.addView(row().apply {
                 indices.forEach { index ->
-                    val episode = action("${index + 1}", primary = index == current) { select(index) }.apply {
+                    val episode = action("${index + 1}" + (status(index)?.let { " $it" } ?: ""), primary = index == current) { select(index) }.apply {
                         contentDescription = "第 ${index + 1} 集"
                         isSelected = index == current
                         setPadding(0, 0, 0, 0)
@@ -699,14 +711,14 @@ internal class PhoneFrontend(
                 setSelection(current / episodesPerGroup)
                 onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
                     override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
-                        renderEpisodeGroup(grid, total, position, current, ::choose)
+                        renderEpisodeGroup(grid, total, position, current, select = ::choose)
                     }
                     override fun onNothingSelected(parent: AdapterView<*>?) = Unit
                 }
             }
             content.addView(spinner, LinearLayout.LayoutParams(-1, dp(48)))
         }
-        renderEpisodeGroup(grid, total, current / episodesPerGroup, current, ::choose)
+        renderEpisodeGroup(grid, total, current / episodesPerGroup, current, select = ::choose)
         content.addView(grid)
         dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN)
         dialog.show()

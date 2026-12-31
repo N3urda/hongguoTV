@@ -94,6 +94,19 @@ class TvTools(private val activity: Activity, private val touch: Boolean = false
             anchor,
         )
 
+    fun keyword(anchor: View, submit: (String) -> Unit) {
+        val input = android.widget.EditText(activity).apply {
+            hint = "输入要屏蔽的关键词"
+            setSingleLine()
+            filters = arrayOf(android.text.InputFilter.LengthFilter(40))
+        }
+        open(AlertDialog.Builder(activity).setTitle("屏蔽关键词").setView(input)
+            .setNegativeButton("取消", null).setPositiveButton("屏蔽") { _, _ ->
+                input.text.toString().trim().takeIf { it.isNotEmpty() }?.let(submit)
+            }.create(), anchor)
+        input.requestFocus()
+    }
+
     fun confirm(title: String, message: String, anchor: View?, action: () -> Unit) {
         val next =
             AlertDialog.Builder(activity)

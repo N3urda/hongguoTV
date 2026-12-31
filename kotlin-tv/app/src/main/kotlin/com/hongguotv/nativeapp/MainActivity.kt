@@ -267,6 +267,8 @@ class MainActivity : Activity() {
                 work({ RelatedWorks.ordered(series, repository.related(series.id)) }, done, failed)
             },
             describeReservation = ::reservationDescription,
+            tracking = { anchor -> personal().tracking(anchor) { openDetail(it, resume = true) } },
+            preferences = { series, anchor -> personal().preferences(series, anchor) },
         )
     }
     private val phoneCatalog by lazy {
@@ -611,8 +613,12 @@ class MainActivity : Activity() {
     private var networkRegistered = false
     private val networkCallback =
         object : ConnectivityManager.NetworkCallback() {
+            private var wasOffline = false
             private fun changed() {
                 main.post {
+                    val online = networkAvailable()
+                    if (wasOffline && online) PlaybackDeviceSession.shared.resetRoutes(clear = false)
+                    wasOffline = !online
                     phoneConsole.networkChanged()
                     if (connectivity.isActiveNetworkMetered || !networkAvailable()) cancelPrefetch()
                     if (foreground && screen == "player" && playError && autoRecovery)
@@ -1447,12 +1453,15 @@ class MainActivity : Activity() {
         }
         val prepare = screen == "player"
         val quality = library.maxQuality
+        if (direction > 0 && screen == "player" && playbackReady && currentPosition() in 1L..3999L)
+            detail?.series?.let { library.insights.signal(it, "skip") }
+        val rank = library.insights.ranker(library)
         val localHistory = library.history().associateBy { it.series.id }
         val accountScope = cloudAccount.historyScope
         val remoteHistory = cloudAccount.historyRows().associateBy { it.series.id }
         work(
             {
-                val selection = feed.select(direction, { page -> repository.discover(feed.category, page = page) }, repository::detail)
+                val selection = feed.select(direction, { page -> rank(repository.discover(feed.category, page = page).let { it.copy(items = it.items.shuffled()) }) }, repository::detail)
                 val item = selection.detail
                 if (item == null) PhoneFeed.Prepared(selection, null, null)
                 else {
@@ -1623,6 +1632,9 @@ class MainActivity : Activity() {
                     related = ::showHomeRelated,
                     autoNext = library.autoNext,
                     restoreProgress = library::progress,
+                    arrange = { library.insights.ranker(library)(it) },
+                    feedback = { s, anchor -> personal().preferences(s, anchor) },
+                    skip = { library.insights.signal(it, "skip") },
                     saveProgress = { progress, count, force ->
                         library.save(progress)
                         cloudAccount.upload(CloudProgress(progress.series, progress.episodeId,
@@ -1715,6 +1727,10 @@ class MainActivity : Activity() {
                 addButton(personalTabs, label, index == tab) { switchTab(index) }
             }
             val headingUpTarget = sectionTabs.last().id
+            lateinit var tracker: TextView
+            tracker = addButton(personalTabs, "追剧中心") { personal().tracking(tracker) { openDetail(it, resume = true) } }
+            lateinit var prefs: TextView
+            prefs = addButton(personalTabs, "推荐偏好") { personal().preferences(null, prefs) }
             personalTabs.addView(Space(this), lp(0, 1).apply { weight = 1f })
             addButton(personalTabs, "退出应用") { confirmExit() }.isFocusableInTouchMode = false
             container.addView(personalTabs)
@@ -2669,6 +2685,36 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun personal() = PersonalTools(library, tvTools, {
+        homeFeedState.refresh(resetRecommendations = true)
+        if (homeFeed != null) showCatalog()
+        phoneFeed?.let { feed ->
+            if (screen == "player") phoneFeed = feed.copy(items = feed.items.take(feed.index + 1), page = 0, hasMore = true)
+        }
+    }) { series, anchor, picked ->
+        val ticket = generation
+        fun valid() = foreground && ticket == generation && anchor.isAttachedToWindow
+        io.execute {
+            val cast = runCatching {
+                val actors = repository.detailWithExtras(series.id).second.optJSONArray("actors")
+                List(actors?.length() ?: 0) { actors!!.getJSONObject(it) }
+            }.getOrNull().orEmpty()
+            main.post {
+                if (!valid()) return@post
+                if (cast.isEmpty()) tvTools.info("屏蔽演员", "暂时没有演员资料，可按关键词屏蔽。", anchor)
+                else tvTools.choose("屏蔽演员", cast.map { it.optString("name") }, anchor, { index ->
+                    val actor = cast[index]
+                    io.execute {
+                        val ids = runCatching { repository.actorWorks(actor.optString("id")).map { it.id } }.getOrNull()
+                        main.post {
+                            if (valid()) picked(actor.optString("name"), ids.orEmpty() + series.id)
+                        }
+                    }
+                })
+            }
+        }
+    }
+
     private fun quickActions(series: Series, anchor: View) {
         if (reservationNotice(series, anchor)) return
         val actions = mutableListOf<Pair<String, () -> Unit>>()
@@ -2704,6 +2750,11 @@ class MainActivity : Activity() {
                 }
         actions += "查看完整标题" to { tvTools.info("完整标题", series.title, anchor) }
         if (isHistory() && library.progress(series.id) != null) actions += "管理本机观看记录" to { manageHistory(series, anchor) }
+        actions += (library.insights.seasonLabel(library, series.id)) to {
+            library.insights.toggleSeason(series.id)
+            if (library.insights.season(series.id) && !library.favorite(series.id) && library.progress(series.id) == null) library.toggle(series)
+        }
+        actions += "随心看推荐偏好" to { personal().preferences(series, anchor) }
         tvTools.choose(
             series.title,
             actions.map { it.first },
@@ -3256,6 +3307,7 @@ class MainActivity : Activity() {
                 onGroup = { group = it; showDetail(false) },
                 onJump = { focused, anchor -> tvTools.episodePicker(data.episodes.size, focused, anchor, ::playSelectedEpisode) },
                 onSelect = ::playSelectedEpisode,
+            episodeStatus = { library.insights.episode(data.series.id, data.episodes[it])?.label },
             )
             body.addView(selector)
             selector.episodes.firstOrNull()?.requestFocus()
@@ -6024,9 +6076,11 @@ class MainActivity : Activity() {
             )
             playbackTitle.textSize = 18f
             addView(playbackTitle)
-            addView(phoneUi.action("查看短剧", primary = true) { returnToDetail(true) },
-                lp(-1, dp(48)).apply { topMargin = dp(8) },
-            )
+            val footer = row()
+            footer.addView(phoneUi.action("查看短剧", primary = true) { returnToDetail(true) }, lp(0, dp(48)).apply { weight = 1f })
+            footer.addView(phoneUi.action("推荐偏好") { personal().preferences(detail?.series, footer) },
+                lp(0, dp(48)).apply { weight = 1f; leftMargin = dp(8) })
+            addView(footer, lp(-1, dp(48)).apply { topMargin = dp(8) })
         })
     }
 
@@ -6047,7 +6101,7 @@ class MainActivity : Activity() {
         control(playback, "选集", "episodes") {
             phoneUi.showEpisodePicker(data.episodes.size, episodeIndex) { index ->
                 if (screen == "player" && detail === data) {
-                    if (index == episodeIndex) hidePanel() else playEpisode(index, autoplay = requestedAutoplay)
+                    if (index == episodeIndex) hidePanel() else playEpisode(index, library.insights.episode(data.series.id, data.episodes[index])?.position ?: 0, autoplay = requestedAutoplay)
                 }
             }
         }
@@ -6201,7 +6255,13 @@ class MainActivity : Activity() {
                     if (playError) retryAutoplay else player?.playWhenReady ?: requestedAutoplay, recreateView = true)
             }
         }
-        tvTools.choose("播放线路", labels, anchor, { selectRoute(tags[it]) },
+        tvTools.choose("播放线路", labels + "线路健康与重新检测", anchor, { index ->
+            if (index < tags.size) selectRoute(tags[index])
+            else tvTools.confirm("线路健康 · 本次会话", session.routeReport(playbackEpisodeId) +
+                "\n清除统计和冷却？下次取流时重新检测，保留手动选择。", anchor) {
+                session.resetRoutes()
+            }
+        },
             selected = library.playbackRoute.ordinal,
             extra = if (library.playbackRoute != PlaybackRouteTag.AUTO) "恢复自动" else null,
             onExtra = { selectRoute(PlaybackRouteTag.AUTO) },
@@ -6308,7 +6368,11 @@ class MainActivity : Activity() {
         val data = detail ?: return
         if (index !in data.episodes.indices) return
         val saved = detailProgress(data)
-        playEpisode(index, if (saved?.episodeId == data.episodes[index] && !saved.completed) saved.position else 0)
+        val key = data.episodes[index]
+        val position = if (saved?.episodeId == key) {
+            if (saved.completed) 0L else saved.position
+        } else library.insights.episode(data.series.id, key)?.position ?: 0L
+        playEpisode(index, position)
     }
 
     private fun showEpisodePanel(anchor: View) {
@@ -6350,6 +6414,7 @@ class MainActivity : Activity() {
                         data.episodes.indexOf(it.episodeId).takeIf { n -> n >= 0 }
                     },
                 lastCompleted = library.progress(data.series.id)?.completed == true,
+                episodeStatus = { library.insights.episode(data.series.id, data.episodes[it])?.label },
                 columns = if (resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT) 5 else 10,
                 touchMode = touchControls,
             )

@@ -395,7 +395,8 @@ class FeedStartupCacheTest {
                 }
                 assertEquals(1, paths.count { it == "/detail" })
                 assertEquals(6, paths.count { it == "/novel/player/video_model/v1/" })
-                assertEquals(9, paths.count { it.contains("/video_tab/") })
+                // Two failures on all three hosts, then one foreground probe during cooldown.
+                assertEquals(7, paths.count { it.contains("/video_tab/") })
 
                 org.robolectric.shadows.ShadowLooper.idleMainLooper(20, java.util.concurrent.TimeUnit.SECONDS)
                 assertThrows(EmptyPlaybackResponseException::class.java) { backend.trial(series) }

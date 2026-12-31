@@ -1044,7 +1044,7 @@ class PlaybackQueueTest {
         }
 
     @Test
-    fun phoneFeedOnlyUsesItsPersistentDetailAction() =
+    fun phoneFeedKeepsPersistentDetailAndPreferenceActions() =
         fixture(handset = true) { activity, _, _, _ ->
             set(activity, "phoneFeed", PhoneFeed())
             invoke(activity, "showPanel", false)
@@ -1052,7 +1052,9 @@ class PlaybackQueueTest {
             assertEquals(0, (get(activity, "controls") as LinearLayout).childCount)
             val footer = invoke(activity, "phoneFeedFooter", View(activity)) as LinearLayout
             val actions = footer.getChildAt(1) as LinearLayout
-            assertEquals("查看短剧", (actions.getChildAt(1) as TextView).text.toString())
+            val row = actions.getChildAt(1) as LinearLayout
+            assertEquals("查看短剧", (row.getChildAt(0) as TextView).text.toString())
+            assertEquals("推荐偏好", (row.getChildAt(1) as TextView).text.toString())
         }
 
     private fun assertPlaybackSettings(handset: Boolean) =

@@ -3,6 +3,13 @@ package com.hongguotv.core
 
 /** 每个匿名会话独立记忆路径健康度，不保存身份、请求参数或媒体地址。 */
 internal class PlaybackRoutes {
+    val metrics = RouteHealth()
+
+    @Synchronized fun reset(clear: Boolean) {
+        health.values.forEach { it.success = Long.MIN_VALUE; it.blockedUntil = 0; it.empty = false }
+        metrics.reset(clear)
+    }
+
     data class Route(val single: Boolean, val host: String)
     private data class Health(var success: Long = Long.MIN_VALUE, var blockedUntil: Long = 0, var empty: Boolean = false)
     private val routes = listOf(Route(true, PlayRetryPlan.host(0))) +
