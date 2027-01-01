@@ -95,10 +95,28 @@ impl State {
     }
 }
 
+trait LoginStore: Send + Sync {
+    fn load(&self) -> Result<Option<Vec<u8>>>;
+    fn replace(&self, cookie: Option<&[u8]>) -> Result<()>;
+}
+
+impl LoginStore for Vault {
+    fn load(&self) -> Result<Option<Vec<u8>>> {
+        Vault::load(self)
+    }
+
+    fn replace(&self, cookie: Option<&[u8]>) -> Result<()> {
+        match cookie {
+            Some(bytes) => self.save(bytes),
+            None => self.clear(),
+        }
+    }
+}
+
 pub(crate) struct Account {
     base: Url,
     client: Client,
-    vault: Vault,
+    vault: Arc<dyn LoginStore>,
     state: Mutex<State>,
 }
 
@@ -111,7 +129,7 @@ impl Account {
         Ok(Self {
             base,
             client: client_builder().build()?,
-            vault: Vault::new(directory),
+            vault: Arc::new(Vault::new(directory)),
             state: Mutex::new(State {
                 restoring: true,
                 generation: Uuid::new_v4(),
@@ -278,32 +296,14 @@ impl Account {
             let mut state = self.state.lock().await;
             if state.generation == id {
                 state.clear_challenge();
-                let vault = self.vault.clone();
-                let bytes = cookie.as_bytes().to_vec();
-                let remember = pending.remember;
-                let saved = tokio::task::spawn_blocking(move || {
-                    if remember {
-                        vault.save(&bytes)
-                    } else {
-                        vault.clear()
-                    }
-                })
-                .await
-                .is_ok_and(|result| result.is_ok());
-                if !saved {
-                    state.notice = Some(
-                        if remember {
-                            "本次登录已生效，系统未能记住登录态"
-                        } else {
-                            "系统未能清除先前记住的登录态，可在账号页退出后重试"
-                        }
-                        .to_owned(),
-                    );
+                if let Err(message) = self.persist(pending.remember.then(|| cookie.clone())).await {
+                    state.notice = Some(message.to_owned());
+                    return Ok(state.status());
                 }
                 state.session = Some(Session {
                     cookie,
                     profile,
-                    remembered: remember && saved,
+                    remembered: pending.remember,
                 });
                 state.revision = Uuid::new_v4();
             }
@@ -328,14 +328,31 @@ impl Account {
         state.status()
     }
 
+    // Keep the state lock through write and readback so logout cannot race confirmation.
+    async fn persist(&self, cookie: Option<HeaderValue>) -> Result<(), &'static str> {
+        let vault = self.vault.clone();
+        let failure = if cookie.is_some() {
+            "无法确认登录态已保存，请检查系统凭据存储后重新扫码"
+        } else {
+            "无法确认已清除本机登录态，请检查系统凭据存储后重试"
+        };
+        tokio::task::spawn_blocking(move || {
+            let expected = cookie.as_ref().map(HeaderValue::as_bytes);
+            vault.replace(expected).map_err(|_| failure)?;
+            if vault.load().map_err(|_| failure)?.as_deref() != expected {
+                return Err(failure);
+            }
+            Ok(())
+        })
+        .await
+        .map_err(|_| failure)?
+    }
+
     pub(crate) async fn logout(&self) -> Result<AccountStatus> {
         let mut state = self.state.lock().await;
         state.restoring = false;
         state.clear_challenge();
-        let vault = self.vault.clone();
-        tokio::task::spawn_blocking(move || vault.clear())
-            .await
-            .context("无法清除本机登录态")??;
+        self.persist(None).await.map_err(anyhow::Error::msg)?;
         state.session = None;
         state.revision = Uuid::new_v4();
         state.notice = None;
@@ -553,8 +570,7 @@ mod tests {
 
     const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAoMBgAnb98kAAAAASUVORK5CYII=";
 
-    #[tokio::test]
-    async fn login_confirms_and_invalidates_cancelled_challenges() {
+    async fn passport() -> (Url, tokio::task::JoinHandle<()>) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
         let routes = Router::new()
@@ -576,6 +592,12 @@ mod tests {
                 Json(json!({"message":"success", "data":{"nickname":"测试账号"}}))
             }));
         let server = tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
+        (origin, server)
+    }
+
+    #[tokio::test]
+    async fn login_confirms_and_invalidates_cancelled_challenges() {
+        let (origin, server) = passport().await;
         let directory = tempfile::tempdir().unwrap();
         let account = Account::with_origin(directory.path(), origin.clone()).unwrap();
         account.restore().await;
@@ -610,6 +632,109 @@ mod tests {
                 .await
                 .is_err()
         );
+        server.abort();
+    }
+
+    #[derive(Default)]
+    struct TestStore {
+        bytes: std::sync::Mutex<Option<Vec<u8>>>,
+        reject: bool,
+        ignore: std::sync::atomic::AtomicBool,
+    }
+
+    impl LoginStore for TestStore {
+        fn load(&self) -> Result<Option<Vec<u8>>> {
+            Ok(self.bytes.lock().unwrap().clone())
+        }
+
+        fn replace(&self, cookie: Option<&[u8]>) -> Result<()> {
+            ensure!(!self.reject, "fixture-session");
+            if !self.ignore.load(std::sync::atomic::Ordering::Relaxed) {
+                *self.bytes.lock().unwrap() = cookie.map(Vec::from);
+            }
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn unverified_storage_never_activates_a_session() {
+        let (origin, server) = passport().await;
+        let directory = tempfile::tempdir().unwrap();
+        for (remember, reject) in [(true, true), (true, false), (false, false)] {
+            let mut account = Account::with_origin(directory.path(), origin.clone()).unwrap();
+            let store = Arc::new(TestStore {
+                reject,
+                ignore: true.into(),
+                ..Default::default()
+            });
+            account.vault = store.clone();
+            account.restore().await;
+            *store.bytes.lock().unwrap() = Some(b"sessionid=old".to_vec());
+            let before = account.authorization().await;
+            let qr = account.start_qr(remember).await.unwrap().challenge.unwrap();
+            let status = account.poll(qr.id).await.unwrap();
+            assert!(status.profile.is_none() && !status.remembered && status.challenge.is_none());
+            assert!(
+                status
+                    .notice
+                    .unwrap()
+                    .contains(if remember { "保存" } else { "清除" })
+            );
+            assert_eq!(account.authorization().await, before);
+        }
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn remembered_login_restores_and_logout_requires_verified_deletion() {
+        let (origin, server) = passport().await;
+        let directory = tempfile::tempdir().unwrap();
+        let store = Arc::new(TestStore::default());
+        let open = || {
+            let mut account = Account::with_origin(directory.path(), origin.clone()).unwrap();
+            account.vault = store.clone();
+            account
+        };
+        let account = open();
+        account.restore().await;
+        let qr = account.start_qr(true).await.unwrap().challenge.unwrap();
+        assert!(account.poll(qr.id).await.unwrap().remembered);
+        drop(account);
+        let reopened = open();
+        reopened.restore().await;
+        assert!(reopened.status().await.remembered);
+        let before = reopened.authorization().await;
+        store
+            .ignore
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(reopened.logout().await.is_err());
+        assert_eq!(reopened.authorization().await, before);
+        store
+            .ignore
+            .store(false, std::sync::atomic::Ordering::Relaxed);
+        assert!(reopened.logout().await.unwrap().profile.is_none());
+        assert!(store.load().unwrap().is_none());
+        server.abort();
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    #[cfg_attr(target_os = "macos", ignore = "requires an unlocked login keychain")]
+    #[tokio::test]
+    async fn native_login_store_round_trip() {
+        let (origin, server) = passport().await;
+        let directory = tempfile::tempdir().unwrap();
+        let open = || Account::with_origin(directory.path(), origin.clone()).unwrap();
+        let account = open();
+        account.restore().await;
+        let qr = account.start_qr(true).await.unwrap().challenge.unwrap();
+        let signed_in = account.poll(qr.id).await.unwrap();
+        drop(account);
+        let reopened = open();
+        reopened.restore().await;
+        let restored = reopened.status().await;
+        reopened.logout().await.unwrap();
+        assert!(signed_in.remembered && restored.remembered);
+        assert!(Vault::new(directory.path()).load().unwrap().is_none());
         server.abort();
     }
 }
