@@ -44,6 +44,8 @@ Rust 桌面试用版可在 Windows/macOS 浏览、搜索、收藏和续播官网
 
 ## 本地验证
 
+Rust 分支可从 `python3 scripts/baseline.py quick` 开始。跨端检查使用 `python3 scripts/baseline.py all`，电视模拟器验收使用 `python3 scripts/baseline.py tv`。详见 [测试基线](docs/testing/rust-baseline.md) 和 [AI 维护指南](AGENTS.md)。
+
 ```sh
 ./kotlin-tv/gradlew -p kotlin-tv :core:test :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
 # 使用原签名配置构建，文件只生成在本地

@@ -37,8 +37,6 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-      - name: Check release metadata contract without publishing
-        run: python3 -m unittest discover -s kotlin-tv/tools -p 'test_*.py'
       - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         with:
           distribution: temurin
@@ -53,16 +51,13 @@ jobs:
       - name: Unit tests, Android lint, and installable development APK
         env:
           RUSTUP_TOOLCHAIN: stable
-        run: |
-          for legacy in true false; do
-            ./kotlin-tv/gradlew -p kotlin-tv :core:test :app:testDebugUnitTest :app:lintDebug :app:assembleDebug --project-cache-dir "kotlin-tv/.gradle/legacy-$legacy" -PlegacyAudio="$legacy" --console=plain
-          done
-          python3 kotlin-tv/tools/verify_audio_packages.py debug
+        run: python3 scripts/baseline.py android
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
           name: kotlin-native-verification
           path: |
+            outputs/baseline/
             kotlin-tv/shared-core/build/reports/tests/
             kotlin-tv/core/build/reports/tests/test/
             kotlin-tv/app/build/reports/tests/testDebugUnitTest/

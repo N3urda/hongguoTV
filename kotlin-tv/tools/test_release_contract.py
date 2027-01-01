@@ -1,6 +1,8 @@
 """Offline contracts: no SDK, signing key, network, or publication required."""
 import importlib.util
 import json
+import subprocess
+import sys
 import tempfile
 import unittest
 import zipfile
@@ -175,12 +177,20 @@ class ReleaseContractTest(unittest.TestCase):
             self.assertEqual([], list(out.iterdir()))
 
     def test_android_builds_isolate_variant_output_history(self):
-        for name in ('scripts/build-kotlin.sh', '.github/workflows/kotlin-native.yml'):
-            with self.subTest(name=name):
-                command = next(line for line in (ROOT / name).read_text().splitlines()
-                               if '-PlegacyAudio=' in line)
-                self.assertIn('--project-cache-dir', command)
-                self.assertIn('legacy-$legacy', command)
+        release = (ROOT / 'scripts/build-kotlin.sh').read_text()
+        command = next(line for line in release.splitlines() if '-PlegacyAudio=' in line)
+        self.assertIn('--project-cache-dir', command)
+        self.assertIn('legacy-$legacy', command)
+
+        workflow = (ROOT / '.github/workflows/kotlin-native.yml').read_text()
+        self.assertIn('run: python3 scripts/baseline.py android', workflow)
+        plan = subprocess.check_output(
+            [sys.executable, 'scripts/baseline.py', 'android', '--list'], cwd=ROOT, text=True)
+        for legacy in ('true', 'false'):
+            with self.subTest(legacy=legacy):
+                command = next(line for line in plan.splitlines() if line.startswith(f'android-{legacy} '))
+                self.assertIn(f'-PlegacyAudio={legacy}', command.split())
+                self.assertIn(f'--project-cache-dir kotlin-tv/.gradle/legacy-{legacy} ', command)
 
     def test_repository_and_workflow_contract(self):
         self.assertIn(f'REPOSITORY = "{r.REPOSITORY}"', (ROOT / 'kotlin-tv/core/src/main/kotlin/com/hongguotv/core/AppUpdates.kt').read_text())

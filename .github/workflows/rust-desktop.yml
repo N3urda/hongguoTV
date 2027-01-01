@@ -4,6 +4,8 @@ on:
   push:
     branches: [main, codex/rust-desktop]
     paths:
+      - 'scripts/baseline.py'
+      - 'scripts/test_baseline.py'
       - 'rust-core/**'
       - 'rust-provider/**'
       - 'rust-desktop/**'
@@ -12,6 +14,8 @@ on:
       - 'kotlin-tv/app/src/main/res/drawable-nodpi/brand_mark.png'
   pull_request:
     paths:
+      - 'scripts/baseline.py'
+      - 'scripts/test_baseline.py'
       - 'rust-core/**'
       - 'rust-provider/**'
       - 'rust-desktop/**'
@@ -27,28 +31,21 @@ jobs:
   core:
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    defaults:
-      run:
-        working-directory: rust-desktop
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
       - run: rustup target add --toolchain stable wasm32-unknown-unknown
-      - run: cargo +stable fmt --manifest-path ../rust-provider/Cargo.toml --check
-      - run: cargo +stable test --manifest-path ../rust-provider/Cargo.toml --locked --all-features
-      - run: cargo +stable build --manifest-path ../rust-provider/Cargo.toml --locked --release --target wasm32-unknown-unknown --features guest
-      - run: cargo +stable test --manifest-path ../rust-core/Cargo.toml --locked --all-features compiled_wasm -- --ignored
-      - run: cargo +stable fmt --manifest-path ../rust-core/Cargo.toml --check
-      - run: cargo +stable clippy --manifest-path ../rust-core/Cargo.toml --locked --all-targets --all-features -- -D warnings
-      - run: cargo +stable test --manifest-path ../rust-core/Cargo.toml --locked --all-features
-      - run: cargo +stable test --manifest-path ../rust-core/Cargo.toml --locked --features web
-      - run: cargo +stable test --manifest-path ../rust-core/Cargo.toml --locked --features models
-      - run: cargo +stable test --manifest-path ../rust-core/Cargo.toml --locked --features android-jni
-      - run: cargo +stable fmt --check
-      - run: cargo +stable clippy --locked --no-default-features --all-targets -- -D warnings
-      - run: cargo +stable test --locked --no-default-features
-      - run: for file in ui/*.js; do node --input-type=module --check < "$file" || exit 1; done
-      - run: node --test tests/danmaku.test.mjs
+      - name: Run Rust and desktop baseline
+        env:
+          RUSTUP_TOOLCHAIN: stable
+        run: python3 scripts/baseline.py full
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: rust-baseline
+          path: outputs/baseline/
+          retention-days: 7
+          if-no-files-found: error
 
   package:
     strategy:
